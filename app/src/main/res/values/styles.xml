@@ -1,0 +1,14 @@
+<resources>
+    <style name="FocusTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#FF6275</item>
+        <item name="android:windowBackground">#121318</item>
+        <item name="android:statusBarColor">#121318</item>
+        <item name="android:navigationBarColor">#121318</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:colorBackground">#121318</item>
+        <item name="android:textColorPrimary">#EEEDF2</item>
+        <item name="android:textColorSecondary">#A4A8B6</item>
+    </style>
+</resources>

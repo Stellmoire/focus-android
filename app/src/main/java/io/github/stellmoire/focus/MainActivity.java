@@ -63,44 +63,111 @@ public class MainActivity extends Activity {
     private TextView text(String s,int size,int color){
         TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(color);t.setPadding(0,dp(5),0,dp(5));return t;
     }
+    private android.graphics.drawable.GradientDrawable surface(int color,int radius,boolean border){
+        android.graphics.drawable.GradientDrawable d=new android.graphics.drawable.GradientDrawable();
+        d.setColor(color);d.setCornerRadius(dp(radius));if(border)d.setStroke(dp(1),0xff34353e);return d;
+    }
+    private android.graphics.drawable.RippleDrawable ripple(int color,int radius,boolean border){
+        return new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x20ffffff),surface(color,radius,border),surface(0xffffffff,radius,false));
+    }
     private Button button(String s,Runnable action){
-        Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setTextColor(TEXT);b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(PANEL));b.setOnClickListener(v->action.run());return b;
+        Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setTextColor(TEXT);b.setTextSize(14);
+        b.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+        b.setMinHeight(dp(48));b.setMinimumHeight(dp(48));b.setPadding(dp(12),dp(10),dp(12),dp(10));
+        b.setBackground(ripple(PANEL,12,true));b.setStateListAnimator(null);
+        b.setOnClickListener(v->action.run());return b;
+    }
+    private Button primary(String s,Runnable action){
+        Button b=button(s,action);b.setBackground(ripple(0xffeaeaf0,12,false));b.setTextColor(BG);return b;
     }
     private LinearLayout column(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
     private LinearLayout row(){LinearLayout l=new LinearLayout(this);l.setGravity(Gravity.CENTER_VERTICAL);return l;}
-    private void equal(LinearLayout l,View v){l.addView(v,new LinearLayout.LayoutParams(0,-2,1));}
+    private void equal(LinearLayout l,View v){
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);
+        if(l.getChildCount()>0)lp.leftMargin=dp(8);l.addView(v,lp);
+    }
+    private void addSpaced(LinearLayout parent,View v,int gap){
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(gap);parent.addView(v,lp);
+    }
+    private TextView brand(){
+        TextView t=text("FOCUS",30,TEXT);t.setLetterSpacing(.10f);t.setTypeface(Typeface.create("sans-serif-black",Typeface.NORMAL));
+        android.text.SpannableString logo=new android.text.SpannableString("FOCUS");
+        logo.setSpan(new android.text.style.ForegroundColorSpan(RED),1,2,0);t.setText(logo);return t;
+    }
     private void base(String title,boolean scroll){
         root=column();root.setBackgroundColor(BG);root.setPadding(dp(16),dp(10),dp(16),dp(12));setContentView(root);
-        LinearLayout head=row();TextView brand=text("FOCUS",25,TEXT);brand.setTypeface(Typeface.DEFAULT_BOLD);equal(head,brand);
-        TextView sub=text(title,13,MUTED);head.addView(sub);root.addView(head);
+        LinearLayout head=row();TextView brand=brand();equal(head,brand);
+        TextView sub=text(title.equals("READING SYSTEM")?"":title,13,MUTED);head.addView(sub);
+        if(title.equals("READING SYSTEM")){
+            Button settings=button("",this::maintenance);settings.setCompoundDrawablesWithIntrinsicBounds(0,0,R.drawable.ic_settings,0);settings.setContentDescription("Настройки и резервная копия");
+            head.addView(settings,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        }
+        root.addView(head);
+        if(title.equals("READING SYSTEM")){
+            TextView subtitle=text("PERSONAL READING SYSTEM",12,MUTED);subtitle.setLetterSpacing(.08f);root.addView(subtitle);
+        }
+        View rule=new View(this);rule.setBackgroundColor(0xff30313b);
+        LinearLayout.LayoutParams line=new LinearLayout.LayoutParams(-1,dp(1));line.topMargin=dp(8);line.bottomMargin=dp(10);root.addView(rule,line);
         body=column();
-        if(scroll){ScrollView sv=new ScrollView(this);sv.setFillViewport(true);sv.addView(body);root.addView(sv,new LinearLayout.LayoutParams(-1,0,1));}
+        if(scroll){ScrollView sv=new ScrollView(this);sv.setFillViewport(true);sv.setClipToPadding(false);sv.addView(body);root.addView(sv,new LinearLayout.LayoutParams(-1,0,1));}
         else root.addView(body,new LinearLayout.LayoutParams(-1,0,1));
     }
-    private void label(String s){body.addView(text(s,14,MUTED));}
-    private void title(String s){TextView t=text(s,21,TEXT);t.setTypeface(Typeface.DEFAULT_BOLD);body.addView(t);}
+    private void label(String s){TextView t=text(s,14,MUTED);t.setLineSpacing(dp(2),1.05f);body.addView(t);}
+    private void title(String s){TextView t=text(s,21,TEXT);t.setTypeface(Typeface.DEFAULT_BOLD);addSpaced(body,t,8);}
     private void notice(String s){Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
+    private LinearLayout card(){
+        LinearLayout c=column();c.setPadding(dp(14),dp(12),dp(14),dp(12));c.setBackground(surface(PANEL,16,true));return c;
+    }
+    private int modeIcon(String icon){
+        switch(icon){
+            case "▤": return R.drawable.ic_book;
+            case "⊡": return R.drawable.ic_scan;
+            case "⇄": return R.drawable.ic_switch;
+            case "✎": return R.drawable.ic_note;
+            case "◉": return R.drawable.ic_lab;
+            case "▥": return R.drawable.ic_chart;
+            default: return R.drawable.ic_settings;
+        }
+    }
+    private View modeCard(String icon,String name,String description,Runnable click){
+        LinearLayout c=row();c.setPadding(dp(14),dp(12),dp(14),dp(12));c.setBackground(ripple(PANEL,16,false));c.setMinimumHeight(dp(92));
+        ImageView symbol=new ImageView(this);symbol.setImageResource(modeIcon(icon));symbol.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        symbol.setPadding(dp(6),dp(6),dp(6),dp(6));symbol.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        c.addView(symbol,new LinearLayout.LayoutParams(dp(38),dp(38)));
+        LinearLayout words=column();TextView heading=text(name,19,TEXT);heading.setTypeface(Typeface.DEFAULT_BOLD);
+        words.addView(heading);TextView desc=text(description,15,MUTED);desc.setPadding(0,0,0,dp(3));words.addView(desc);
+        LinearLayout.LayoutParams wp=new LinearLayout.LayoutParams(0,-2,1);wp.leftMargin=dp(8);c.addView(words,wp);
+        TextView chevron=text("›",24,MUTED);chevron.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);c.addView(chevron);
+        c.setFocusable(true);c.setClickable(true);c.setOnClickListener(v->click.run());return c;
+    }
     private void home(){
         screen="home";base("READING SYSTEM",true);
-        title("Твоя библиотека");label("Локальное чтение • без аккаунта и сети");
-        LinearLayout actions=row();equal(actions,button("+ TXT",this::pick));equal(actions,button("+ Вставить текст",this::paste));body.addView(actions);
-        if(books.length()==0)label("Добавь книгу или текст, чтобы начать.");
+        title("Твоя библиотека");
+        LinearLayout actions=row();equal(actions,primary("+ TXT",this::pick));equal(actions,button("+ Вставить текст",this::paste));addSpaced(body,actions,6);
+        if(books.length()==0){
+            LinearLayout empty=card();empty.addView(text("Первый текст",19,TEXT));empty.addView(text("Добавь TXT или вставь текст, чтобы начать чтение. Всё хранится на телефоне.",14,MUTED));addSpaced(body,empty,10);
+        }
         for(int i=0;i<books.length();i++){
             JSONObject b=books.optJSONObject(i);if(b==null)continue;
-            String name=b.optString("title");int size=b.optInt("words"),p=b.optInt("pos");
-            Button entry=button(name+"  ·  "+(size==0?0:Math.min(100,p*100/size))+"%",()->choose(b));
+            String name=b.optString("title");int size=b.optInt("words"),p=b.optInt("pos"),pct=size==0?0:Math.min(100,p*100/size);
+            LinearLayout entry=card();entry.setBackground(ripple(PANEL,16,true));
+            TextView bookTitle=text(name,18,TEXT);bookTitle.setTypeface(Typeface.DEFAULT_BOLD);entry.addView(bookTitle);
+            entry.addView(text(size+" слов · "+b.optString("mode","Immersion")+" · "+pct+"%",13,MUTED));
+            ProgressBar progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(100);progress.setProgress(pct);progress.setProgressTintList(android.content.res.ColorStateList.valueOf(RED));entry.addView(progress,new LinearLayout.LayoutParams(-1,dp(5)));
+            entry.setClickable(true);entry.setFocusable(true);entry.setOnClickListener(v->choose(b));
             entry.setOnLongClickListener(v->{new AlertDialog.Builder(this).setTitle("Удалить «"+name+"»?").setNegativeButton("Отмена",null).setPositiveButton("Удалить",(d,w)->delete(b)).show();return true;});
-            body.addView(entry);
+            addSpaced(body,entry,10);
         }
-        title("Режимы чтения");
-        for(String m:new String[]{"Immersion","Focus","Hybrid","Study"}){
-            String desc=m.equals("Immersion")?"обычные страницы":m.equals("Focus")?"одно слово, адаптивный RSVP":m.equals("Hybrid")?"страницы и RSVP": "заметки и свободный пересказ";
-            body.addView(button(m+" — "+desc,()->chooseBook(m)));
-        }
-        body.addView(button("Reading Lab — тест понимания",this::labMenu));
-        body.addView(button("Моя статистика",this::stats));
-        body.addView(button("Резервная копия и диагностика",this::maintenance));
-        label("Удерживай книгу в списке, чтобы удалить её. Версия 1.0 alpha.");
+        title("Выбрать режим чтения");
+        addSpaced(body,modeCard("▤","Immersion","Художественное погружение",()->chooseBook("Immersion")),8);
+        addSpaced(body,modeCard("⊡","Focus","Одно слово · адаптивный RSVP",()->chooseBook("Focus")),10);
+        addSpaced(body,modeCard("⇄","Hybrid","Комбинированное чтение",()->chooseBook("Hybrid")),10);
+        addSpaced(body,modeCard("✎","Study","Заметки и свободный пересказ",()->chooseBook("Study")),10);
+        addSpaced(body,modeCard("◉","Reading Lab","Проверка памяти и понимания",this::labMenu),10);
+        title("Мой FOCUS");
+        addSpaced(body,modeCard("▥","Статистика","Скорость, время и история чтения",this::stats),8);
+        addSpaced(body,modeCard("⚙","Сервис","Резервная копия и диагностика",this::maintenance),10);
+        label("Локальное чтение · Alpha 04. Удерживай карточку книги для удаления.");
     }
     private void chooseBook(String m){
         if(books.length()==0){notice("Сначала добавь текст");return;}
@@ -275,9 +342,9 @@ public class MainActivity extends Activity {
         body.addView(nav);
         status=text("",13,MUTED);body.addView(status);
         if(focus){
-            pivot=new PivotView();body.addView(pivot,new LinearLayout.LayoutParams(-1,dp(200)));
+            pivot=new PivotView();addSpaced(body,pivot,6);pivot.setLayoutParams(new LinearLayout.LayoutParams(-1,dp(200)));
             LinearLayout controls=row();back=button("↶ Предложение",this::rewind);equal(controls,back);
-            play=button("▶ Читать",this::toggle);equal(controls,play);body.addView(controls);
+            play=primary("▶ Читать",this::toggle);equal(controls,play);addSpaced(body,controls,10);
             rateLabel=text(wpm+" слов/мин",16,TEXT);body.addView(rateLabel);
             SeekBar speed=new SeekBar(this);speed.setMax(14);speed.setProgress((wpm-200)/25);
             speed.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
@@ -291,7 +358,7 @@ public class MainActivity extends Activity {
         }else{
             LinearLayout tools=row();equal(tools,button("А−",()->{font=Math.max(15,font-1);savePosition();reader();}));equal(tools,button("А+",()->{font=Math.min(28,font+1);savePosition();reader();}));body.addView(tools);
             pageEnd=engine.pageEnd(pos,100);pageButtons();
-            TextView p=text(engine.page(pos,pageEnd),font,TEXT);p.setTypeface(Typeface.SERIF);p.setLineSpacing(dp(4),1.2f);p.setPadding(dp(5),dp(8),dp(5),dp(8));body.addView(p);
+            TextView p=text(engine.page(pos,pageEnd),font,TEXT);p.setTypeface(Typeface.SERIF);p.setLineSpacing(dp(4),1.2f);p.setPadding(dp(5),dp(8),dp(5),dp(8));p.setBackground(surface(PANEL,14,true));p.setPadding(dp(14),dp(14),dp(14),dp(14));addSpaced(body,p,8);
             pageButtons();update();startClock();
         }
     }
@@ -300,9 +367,9 @@ public class MainActivity extends Activity {
             if(pos==0)return;
             pos=pageStack.isEmpty()?Math.max(0,pos-100):pageStack.pop();replays++;savePosition();reader();
         });prev.setEnabled(pos>0);equal(controls,prev);
-        equal(controls,button(pageEnd>=engine.words.size()?"Завершить":"Далее ›",()->{
+        equal(controls,primary(pageEnd>=engine.words.size()?"Завершить":"Далее ›",()->{
             pageStack.push(pos);pos=pageEnd;maxPos=Math.max(maxPos,pos);savePosition();if(pos>=engine.words.size())complete();else reader();
-        }));body.addView(controls);
+        }));addSpaced(body,controls,8);
     }
     private void update(){
         if(status!=null)status.setText(String.format(java.util.Locale.ROOT,"%d / %d слов · %d%%",Math.min(pos,engine.words.size()),engine.words.size(),pos*100/engine.words.size()));
@@ -499,8 +566,14 @@ public class MainActivity extends Activity {
     private void stats(){
         screen="stats";base("Статистика",true);
         long words=0,time=0,wall=0;for(int i=0;i<history.length();i++){JSONObject x=history.optJSONObject(i);words+=x.optInt("words");time+=x.optLong("active");wall+=x.optLong("wall");}
-        title("Пройдено слов: "+words);label("Сессий: "+history.length()+" · активное время: "+format(time)+" · полное время: "+format(wall));
-        label("Средний активный темп: "+(time==0?0:Math.round(words*60000.0/time))+" слов/мин");
+        title("Твоё чтение");
+        LinearLayout metrics=row();
+        equal(metrics,metricCard(String.valueOf(words),"Слов прочитано"));
+        equal(metrics,metricCard(String.valueOf(time==0?0:Math.round(words*60000.0/time)),"Слов/мин · активно"));
+        addSpaced(body,metrics,6);
+        LinearLayout times=row();equal(times,metricCard(format(time),"Активное время"));equal(times,metricCard(String.valueOf(history.length()),"Сеансов"));
+        addSpaced(body,times,8);label("Полное время: "+format(wall));
+        title("История чтения");
         label("Счётчик учитывает продвижение по тексту, а не повторные показы слов.");
         for(int i=history.length()-1;i>=Math.max(0,history.length()-20);i--){
             JSONObject x=history.optJSONObject(i);body.addView(text(x.optString("title")+" · "+x.optString("mode")+"\n"+x.optInt("words")+" слов · "+format(x.optLong("active"))+" · паузы "+x.optInt("pauses")+" · отдых "+x.optInt("rests"),14,TEXT));
@@ -509,14 +582,24 @@ public class MainActivity extends Activity {
         body.addView(button("Экспорт статистики JSON",()->share(history.toString())));
         body.addView(button("‹ Библиотека",this::home));
     }
+    private View metricCard(String value,String caption){
+        LinearLayout c=card();TextView n=text(value,24,TEXT);n.setTypeface(Typeface.DEFAULT_BOLD);c.addView(n);
+        c.addView(text(caption,12,MUTED));return c;
+    }
     private String format(long ms){long s=ms/1000;return String.format(java.util.Locale.ROOT,"%02d:%02d",s/60,s%60);}
     private void share(String value){
         Intent i=new Intent(Intent.ACTION_SEND);i.setType("text/plain");i.putExtra(Intent.EXTRA_TEXT,value);startActivity(Intent.createChooser(i,"Экспорт FOCUS"));
     }
     private void labMenu(){
-        screen="labmenu";base("Reading Lab",true);title("Пробное испытание");label("Независимый короткий рассказ. Сначала свободный пересказ, затем четыре вопроса, вариант «Не помню» и уверенность. Это демонстрация методики, не стандартизированный тест.");
-        body.addView(button("Обычное чтение",()->beginLab(false)));body.addView(button("Адаптивный RSVP",()->beginLab(true)));
-        body.addView(button("‹ Библиотека",this::home));
+        screen="labmenu";base("Reading Lab",true);
+        LinearLayout cover=card();TextView eyebrow=text("READING LAB / DEMO",12,MUTED);eyebrow.setLetterSpacing(.10f);cover.addView(eyebrow);
+        TextView name=text("Письмо из мастерской",27,TEXT);name.setTypeface(Typeface.SERIF);cover.addView(name);
+        cover.addView(text("Новый короткий рассказ · свободный пересказ · 4 вопроса",14,MUTED));
+        cover.addView(text(new ReadingEngine(DEMO).words.size()+" слов · два режима",13,MUTED));addSpaced(body,cover,6);
+        addSpaced(body,modeCard("▤","Immersion","Чтение в свободном темпе",()->beginLab(false)),14);
+        addSpaced(body,modeCard("⊡","Focus","Адаптивный RSVP",()->beginLab(true)),10);
+        label("Демонстрационная проверка памяти и понимания. Не стандартизированный тест.");
+        addSpaced(body,button("‹ Библиотека",this::home),10);
     }
     private void beginLab(boolean f){
         engine=new ReadingEngine(DEMO);book=null;lab=true;focus=f;mode=f?"Focus":"Immersion";pos=0;startSession();reader();
