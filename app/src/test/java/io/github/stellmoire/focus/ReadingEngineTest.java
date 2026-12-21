@@ -24,5 +24,11 @@ public class ReadingEngineTest {
             assertTrue(Character.isLetterOrDigit(w.text.codePointAt(w.pivot)));
     }
     @Test public void emptyIsSafe(){ assertTrue(new ReadingEngine(" — ... ").words.isEmpty()); }
+    @Test public void russianImportUnicode(){
+        ReadingEngine e=new ReadingEngine("\uFEFF— Привет!\r\n\r\nЭрик\u00A0ответил: «Хорошо».");
+        assertEquals(4,e.words.size());
+        assertTrue(e.words.get(0).paragraph);
+        assertEquals("Эрик",e.words.get(1).text);
+        assertTrue(e.words.get(3).sentence);
+    }
 }
-

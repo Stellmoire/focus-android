@@ -121,8 +121,20 @@ public class MainActivity extends Activity {
         file(b).delete();prefs.edit().remove("notes:"+b.optString("id")).apply();saveBooks();home();
     }
     private void pick(){
-        Intent in=new Intent(Intent.ACTION_OPEN_DOCUMENT);in.setType("*/*");in.addCategory(Intent.CATEGORY_OPENABLE);
-        startActivityForResult(in,PICK);
+        try{
+            Intent in=new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            in.setType("*/*");in.addCategory(Intent.CATEGORY_OPENABLE);
+            in.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivityForResult(in,PICK);
+        }catch(Exception e){importError("Не удалось открыть выбор файлов",e);}
+    }
+    private void importError(String message,Throwable e){
+        android.util.Log.e("FOCUS_IMPORT",message,e);
+        if(isFinishing()||isDestroyed())return;
+        String reason=e.getMessage();
+        new AlertDialog.Builder(this).setTitle("Ошибка импорта")
+            .setMessage(message+"\n\n"+e.getClass().getSimpleName()+(reason==null?"":": "+reason))
+            .setPositiveButton("Закрыть",null).show();
     }
     private void paste(){
         LinearLayout l=column();l.setPadding(dp(16),0,dp(16),0);
@@ -133,36 +145,68 @@ public class MainActivity extends Activity {
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
         if(request!=PICK||result!=RESULT_OK||data==null||data.getData()==null)return;
-        Uri uri=data.getData();String name="Текст.txt";
-        try(Cursor c=getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){
-            if(c!=null&&c.moveToFirst())name=c.getString(0);
-        }catch(Exception ignored){}
-        if(name==null||!name.toLowerCase(java.util.Locale.ROOT).endsWith(".txt")){notice("В этой версии поддерживается только TXT");return;}
-        final String title=name.substring(0,name.length()-4);
+        Uri uri=data.getData();
         new Thread(()->{
-            try(InputStream in=getContentResolver().openInputStream(uri)){
-                if(in==null)throw new IOException("Нет файла");
-                String s=decode(readLimited(in));
-                runOnUiThread(()->addBook(title,s));
-            }catch(Exception e){runOnUiThread(()->notice("Не удалось импортировать TXT UTF-8 (до 5 МБ)"));}
-        }).start();
+            try{
+                String name=null;
+                try(Cursor c=getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){
+                    if(c!=null&&c.moveToFirst())name=c.getString(0);
+                }catch(Exception ignored){}
+                String mime=getContentResolver().getType(uri);
+                boolean txt=name!=null&&name.toLowerCase(java.util.Locale.ROOT).endsWith(".txt");
+                if(!txt&&!"text/plain".equals(mime))throw new IOException("Выбери текстовый файл TXT.");
+                final String title=name==null?"Текст":txt?name.substring(0,name.length()-4):name;
+                try(InputStream in=getContentResolver().openInputStream(uri)){
+                    if(in==null)throw new IOException("Файл недоступен.");
+                    String source=decode(readLimited(in));
+                    prepareBook(title,source);
+                }
+            }catch(Exception e){runOnUiThread(()->importError("Не удалось прочитать файл",e));}
+            catch(OutOfMemoryError e){runOnUiThread(()->importError("Недостаточно памяти для файла",e));}
+        },"focus-import").start();
     }
     private byte[] readLimited(InputStream in)throws IOException{
         ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] buf=new byte[8192];int n;
         while((n=in.read(buf))!=-1){if(out.size()+n>LIMIT)throw new IOException("Large file");out.write(buf,0,n);}return out.toByteArray();
     }
     private String decode(byte[] bytes)throws IOException{
-        String s=StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString();
-        return s.startsWith("\uFEFF")?s.substring(1):s;
+        java.nio.charset.Charset charset=StandardCharsets.UTF_8;
+        if(bytes.length>=2){
+            int x=bytes[0]&255,y=bytes[1]&255;
+            if(x==255&&y==254||x==254&&y==255)charset=StandardCharsets.UTF_16;
+        }
+        String s;
+        try{
+            s=charset.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString();
+        }catch(java.nio.charset.CharacterCodingException e){
+            throw new IOException("Кодировка не поддерживается. Сохрани TXT как UTF-8 или UTF-16 с BOM.",e);
+        }
+        s=s.startsWith("\uFEFF")?s.substring(1):s;
+        if(s.indexOf(0)>=0)throw new IOException("Файл содержит двоичные данные, а не обычный текст.");
+        return s;
     }
     private void addBook(String name,String source){
-        if(source.getBytes(StandardCharsets.UTF_8).length>LIMIT){notice("Максимум 5 МБ");return;}
+        new Thread(()->{
+            try{prepareBook(name,source);}
+            catch(Exception e){runOnUiThread(()->importError("Не удалось добавить текст",e));}
+            catch(OutOfMemoryError e){runOnUiThread(()->importError("Недостаточно памяти для текста",e));}
+        },"focus-paste").start();
+    }
+    private void prepareBook(String name,String source)throws IOException{
+        byte[] bytes=source.getBytes(StandardCharsets.UTF_8);
+        if(bytes.length>LIMIT)throw new IOException("Максимум 5 МБ.");
         ReadingEngine e=new ReadingEngine(source);
-        if(e.words.isEmpty()){notice("В тексте нет слов");return;}
-        JSONObject b=new JSONObject();put(b,"id",UUID.randomUUID().toString());put(b,"title",name.trim().isEmpty()?"Без названия":name.trim());put(b,"words",e.words.size());put(b,"pos",0);put(b,"mode","Immersion");
-        try(FileOutputStream out=new FileOutputStream(file(b))){out.write(source.getBytes(StandardCharsets.UTF_8));}
-        catch(IOException ex){notice("Не удалось сохранить текст");return;}
-        books.put(b);saveBooks();home();
+        if(e.words.isEmpty())throw new IOException("В тексте нет слов.");
+        JSONObject b=new JSONObject();put(b,"id",UUID.randomUUID().toString());put(b,"title",name==null||name.trim().isEmpty()?"Без названия":name.trim());put(b,"words",e.words.size());put(b,"pos",0);put(b,"mode","Immersion");
+        File target=file(b);
+        try(FileOutputStream out=new FileOutputStream(target)){out.write(bytes);}
+        catch(IOException ex){target.delete();throw ex;}
+        runOnUiThread(()->{
+            if(isDestroyed()||isFinishing()){target.delete();return;}
+            try{
+                books.put(b);saveBooks();home();notice("Текст добавлен: "+b.optInt("words")+" слов");
+            }catch(Exception ex){importError("Не удалось обновить библиотеку",ex);}
+        });
     }
     private void open(JSONObject b,String m){
         try(FileInputStream in=new FileInputStream(file(b))){engine=new ReadingEngine(decode(readLimited(in)));}
@@ -380,4 +424,3 @@ public class MainActivity extends Activity {
     @Override protected void onDestroy(){h.removeCallbacksAndMessages(null);stopClock();if(screen.equals("reader")&&engine!=null){record();}super.onDestroy();}
     @Override public void onBackPressed(){if(screen.equals("reader"))leave();else if(!screen.equals("home")){lab=false;home();}else super.onBackPressed();}
 }
-

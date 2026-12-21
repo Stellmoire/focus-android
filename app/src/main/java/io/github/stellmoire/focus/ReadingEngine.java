@@ -2,10 +2,8 @@ package io.github.stellmoire.focus;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
-/** Pure Java reading engine: offsets refer to the unchanged source text. */
+/** Unicode scanner with source offsets; no JVM-specific regex flags. */
 public final class ReadingEngine {
     public static final class Word {
         public final String text;
@@ -22,8 +20,11 @@ public final class ReadingEngine {
             }
             int n=letters.size();
             pivot=n==0?0:letters.get(Math.min(n-1,(int)Math.floor(n*.38)));
-            sentence=text.matches("(?s).*[.!?…][»”\"')\\]]*$");
-            boolean comma=text.matches("(?s).*[,;:][»”\"')\\]]*$");
+            int last=text.length()-1;
+            while(last>=0 && "»”\"')]".indexOf(text.charAt(last))>=0) last--;
+            char mark=last<0?0:text.charAt(last);
+            sentence=".!?…".indexOf(mark)>=0;
+            boolean comma=",;:".indexOf(mark)>=0;
             weight=.77+Math.min(n,15)*.042+Math.max(0,n-7)*.055+
                 (sentence?.80:comma?.30:0)+(paragraph?.65:0);
         }
@@ -31,22 +32,39 @@ public final class ReadingEngine {
     public final String source;
     public final List<Word> words=new ArrayList<>();
     private double sum=0;
+    private static boolean space(int c){return Character.isWhitespace(c)||Character.isSpaceChar(c)||c==0xfeff;}
     public ReadingEngine(String source) {
         this.source=source;
-        Matcher m=Pattern.compile("(?U)\\S+").matcher(source);
+        int i=0,pending=-1;
         List<int[]> offsets=new ArrayList<>();
-        int pending=-1;
-        while(m.find()){
-            String t=m.group();
-            if(t.codePoints().anyMatch(Character::isLetterOrDigit)){
-                offsets.add(new int[]{pending<0?m.start():pending,m.end()});pending=-1;
-            }else if(t.matches("[—–-]")){pending=m.start();}
+        while(i<source.length()){
+            int cp=source.codePointAt(i);
+            if(space(cp)){i+=Character.charCount(cp);continue;}
+            int start=i; boolean hasLetter=false;
+            while(i<source.length()){
+                cp=source.codePointAt(i);
+                if(space(cp))break;
+                if(Character.isLetterOrDigit(cp))hasLetter=true;
+                i+=Character.charCount(cp);
+            }
+            if(hasLetter){
+                offsets.add(new int[]{pending<0?start:pending,i});
+                pending=-1;
+            }else if(i-start==1&&"—–-".indexOf(source.charAt(start))>=0){
+                pending=start;
+            }
         }
-        for(int i=0;i<offsets.size();i++){
-            int[] p=offsets.get(i);
-            int next=i+1<offsets.size()?offsets.get(i+1)[0]:source.length();
-            boolean para=i+1==offsets.size()||source.substring(p[1],next).matches("(?s).*\\n\\s*\\n.*");
-            Word w=new Word(source.substring(p[0],p[1]),p[0],p[1],para);words.add(w);sum+=w.weight;
+        for(int k=0;k<offsets.size();k++){
+            int[] p=offsets.get(k);
+            int next=k+1<offsets.size()?offsets.get(k+1)[0]:source.length();
+            int lines=0;
+            for(int j=p[1];j<next;j++){
+                char c=source.charAt(j);
+                if(c=='\n'||c=='\r'&&(j+1>=next||source.charAt(j+1)!='\n'))lines++;
+                if(c=='\u2029')lines+=2;
+            }
+            Word w=new Word(source.substring(p[0],p[1]),p[0],p[1],k+1==offsets.size()||lines>=2);
+            words.add(w);sum+=w.weight;
         }
     }
     public double duration(int index,int wpm){
@@ -74,4 +92,3 @@ public final class ReadingEngine {
         return source.substring(words.get(from).start,words.get(to-1).end);
     }
 }
-
