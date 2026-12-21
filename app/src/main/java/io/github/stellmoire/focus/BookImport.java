@@ -43,9 +43,9 @@ final class BookImport {
     }
     static String local(Element e){String n=e.tagName();int i=n.indexOf(':');return (i<0?n:n.substring(i+1)).toLowerCase(Locale.ROOT);}
     static List<Element> elements(Element root,String name){
-        List<Element> found=new ArrayList<>();for(Element e:root.getAllElements())if(local(e).equals(name))found.add(e);return found;
+        List<Element> found=new ArrayList<>();for(Element e:root.getAllElements())if(local(e).equals(name.toLowerCase(Locale.ROOT)))found.add(e);return found;
     }
-    static Element first(Element root,String name){for(Element e:root.getAllElements())if(local(e).equals(name))return e;return null;}
+    static Element first(Element root,String name){for(Element e:root.getAllElements())if(local(e).equals(name.toLowerCase(Locale.ROOT)))return e;return null;}
     static String value(Element root,String name){Element e=first(root,name);return e==null?"":e.text().trim();}
     static String attr(Element e,String name){for(Attribute a:e.attributes()){String k=a.getKey();if(k.equals(name)||k.endsWith(":"+name))return a.getValue();}return "";}
     static Document xml(byte[] bytes)throws IOException{
