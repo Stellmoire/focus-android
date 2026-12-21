@@ -1,0 +1,383 @@
+package io.github.stellmoire.focus;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Typeface;
+import android.net.Uri;
+import android.provider.OpenableColumns;
+import android.database.Cursor;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.*;
+import org.json.*;
+import java.io.*;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.nio.charset.CodingErrorAction;
+import java.util.ArrayDeque;
+import java.util.UUID;
+
+public class MainActivity extends Activity {
+    private static final int BG=0xff121318, PANEL=0xff22242e, TEXT=0xffeeedf2, MUTED=0xffa4a8b6, RED=0xffff6275;
+    private static final int PICK=20, LIMIT=5*1024*1024;
+    private final Handler h=new Handler(Looper.getMainLooper());
+    private SharedPreferences prefs;
+    private JSONArray books, history;
+    private LinearLayout root, body;
+    private TextView status, rateLabel;
+    private Button play, back, forward;
+    private PivotView pivot;
+    private ReadingEngine engine;
+    private JSONObject book;
+    private String screen="home", mode="Immersion", sessionMode="Immersion";
+    private boolean focus=false, playing=false, resting=false, autoRest=true, lab=false;
+    private int pos=0, wpm=350, font=19, pageEnd=0, maxPos=0, sessionFrom=0;
+    private long activeMs=0, clockStart=0, wallStart=0, breakAt=120000, restEnd=0;
+    private int pauses=0, replays=0, rests=0;
+    private boolean clockOn=false;
+    private final ArrayDeque<Integer> pageStack=new ArrayDeque<>();
+    private final Runnable tick=this::nextWord;
+    private final Runnable restTick=this::restUpdate;
+    private static final String DEMO="Утром Лена пришла в маленькую мастерскую на берегу реки. На столе лежали письма и старый компас. Она собиралась продать мастерскую, но заметила конверт с именем деда.\n\nВ письме дед просил сохранить деревянную лодку для школьного кружка. Лена позвонила знакомому учителю. Вместе они договорились отремонтировать лодку и передать её детям.\n\nК вечеру Лена отменила продажу лодки. Мастерскую она всё же собиралась продать: ей было важно исполнить просьбу деда, а не хранить все его вещи. На прощание учитель подарил ей фотографию будущих учеников.";
+    @Override public void onCreate(Bundle b){
+        super.onCreate(b);
+        getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
+        prefs=getSharedPreferences("focus",MODE_PRIVATE);
+        books=array(prefs.getString("books","[]"));history=array(prefs.getString("history","[]"));
+        wpm=prefs.getInt("wpm",350);font=prefs.getInt("font",19);autoRest=prefs.getBoolean("rest",true);
+        home();
+    }
+    private JSONArray array(String s){try{return new JSONArray(s);}catch(JSONException e){return new JSONArray();}}
+    private void put(JSONObject obj,String key,Object value){try{obj.put(key,value);}catch(JSONException e){throw new IllegalStateException(e);}}
+    private int dp(float x){return Math.round(x*getResources().getDisplayMetrics().density);}
+    private TextView text(String s,int size,int color){
+        TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(color);t.setPadding(0,dp(5),0,dp(5));return t;
+    }
+    private Button button(String s,Runnable action){
+        Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setTextColor(TEXT);b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(PANEL));b.setOnClickListener(v->action.run());return b;
+    }
+    private LinearLayout column(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
+    private LinearLayout row(){LinearLayout l=new LinearLayout(this);l.setGravity(Gravity.CENTER_VERTICAL);return l;}
+    private void equal(LinearLayout l,View v){l.addView(v,new LinearLayout.LayoutParams(0,-2,1));}
+    private void base(String title,boolean scroll){
+        root=column();root.setBackgroundColor(BG);root.setPadding(dp(16),dp(10),dp(16),dp(12));setContentView(root);
+        LinearLayout head=row();TextView brand=text("FOCUS",25,TEXT);brand.setTypeface(Typeface.DEFAULT_BOLD);equal(head,brand);
+        TextView sub=text(title,13,MUTED);head.addView(sub);root.addView(head);
+        body=column();
+        if(scroll){ScrollView sv=new ScrollView(this);sv.setFillViewport(true);sv.addView(body);root.addView(sv,new LinearLayout.LayoutParams(-1,0,1));}
+        else root.addView(body,new LinearLayout.LayoutParams(-1,0,1));
+    }
+    private void label(String s){body.addView(text(s,14,MUTED));}
+    private void title(String s){TextView t=text(s,21,TEXT);t.setTypeface(Typeface.DEFAULT_BOLD);body.addView(t);}
+    private void notice(String s){Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
+    private void home(){
+        screen="home";base("READING SYSTEM",true);
+        title("Твоя библиотека");label("Локальное чтение • без аккаунта и сети");
+        LinearLayout actions=row();equal(actions,button("+ TXT",this::pick));equal(actions,button("+ Вставить текст",this::paste));body.addView(actions);
+        if(books.length()==0)label("Добавь книгу или текст, чтобы начать.");
+        for(int i=0;i<books.length();i++){
+            JSONObject b=books.optJSONObject(i);if(b==null)continue;
+            String name=b.optString("title");int size=b.optInt("words"),p=b.optInt("pos");
+            Button entry=button(name+"  ·  "+(size==0?0:Math.min(100,p*100/size))+"%",()->choose(b));
+            entry.setOnLongClickListener(v->{new AlertDialog.Builder(this).setTitle("Удалить «"+name+"»?").setNegativeButton("Отмена",null).setPositiveButton("Удалить",(d,w)->delete(b)).show();return true;});
+            body.addView(entry);
+        }
+        title("Режимы чтения");
+        for(String m:new String[]{"Immersion","Focus","Hybrid","Study"}){
+            String desc=m.equals("Immersion")?"обычные страницы":m.equals("Focus")?"одно слово, адаптивный RSVP":m.equals("Hybrid")?"страницы и RSVP": "заметки и свободный пересказ";
+            body.addView(button(m+" — "+desc,()->chooseBook(m)));
+        }
+        body.addView(button("Reading Lab — тест понимания",this::labMenu));
+        body.addView(button("Моя статистика",this::stats));
+        label("Удерживай книгу в списке, чтобы удалить её. Версия 1.0 alpha.");
+    }
+    private void chooseBook(String m){
+        if(books.length()==0){notice("Сначала добавь текст");return;}
+        String[] names=new String[books.length()];
+        for(int i=0;i<names.length;i++)names[i]=books.optJSONObject(i).optString("title");
+        new AlertDialog.Builder(this).setTitle(m).setItems(names,(d,i)->open(books.optJSONObject(i),m)).show();
+    }
+    private void choose(JSONObject b){
+        String[] modes={"Продолжить · "+b.optString("mode","Immersion"),"Immersion","Focus","Hybrid","Study","С начала"};
+        new AlertDialog.Builder(this).setTitle(b.optString("title")).setItems(modes,(d,i)->{
+            if(i==5){put(b,"pos",0);saveBooks();open(b,"Immersion");}
+            else open(b,i==0?b.optString("mode","Immersion"):modes[i]);
+        }).show();
+    }
+    private void saveBooks(){prefs.edit().putString("books",books.toString()).apply();}
+    private File file(JSONObject b){return new File(getFilesDir(),b.optString("id")+".txt");}
+    private void delete(JSONObject b){
+        for(int i=0;i<books.length();i++)if(books.optJSONObject(i)==b){books.remove(i);break;}
+        file(b).delete();prefs.edit().remove("notes:"+b.optString("id")).apply();saveBooks();home();
+    }
+    private void pick(){
+        Intent in=new Intent(Intent.ACTION_OPEN_DOCUMENT);in.setType("*/*");in.addCategory(Intent.CATEGORY_OPENABLE);
+        startActivityForResult(in,PICK);
+    }
+    private void paste(){
+        LinearLayout l=column();l.setPadding(dp(16),0,dp(16),0);
+        EditText name=new EditText(this);name.setHint("Название");l.addView(name);
+        EditText value=new EditText(this);value.setHint("Текст");value.setMinLines(5);value.setGravity(Gravity.TOP);l.addView(value);
+        new AlertDialog.Builder(this).setTitle("Новая книга").setView(l).setNegativeButton("Отмена",null).setPositiveButton("Добавить",(d,w)->addBook(name.getText().toString(),value.getText().toString())).show();
+    }
+    @Override protected void onActivityResult(int request,int result,Intent data){
+        super.onActivityResult(request,result,data);
+        if(request!=PICK||result!=RESULT_OK||data==null||data.getData()==null)return;
+        Uri uri=data.getData();String name="Текст.txt";
+        try(Cursor c=getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){
+            if(c!=null&&c.moveToFirst())name=c.getString(0);
+        }catch(Exception ignored){}
+        if(name==null||!name.toLowerCase(java.util.Locale.ROOT).endsWith(".txt")){notice("В этой версии поддерживается только TXT");return;}
+        final String title=name.substring(0,name.length()-4);
+        new Thread(()->{
+            try(InputStream in=getContentResolver().openInputStream(uri)){
+                if(in==null)throw new IOException("Нет файла");
+                String s=decode(readLimited(in));
+                runOnUiThread(()->addBook(title,s));
+            }catch(Exception e){runOnUiThread(()->notice("Не удалось импортировать TXT UTF-8 (до 5 МБ)"));}
+        }).start();
+    }
+    private byte[] readLimited(InputStream in)throws IOException{
+        ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] buf=new byte[8192];int n;
+        while((n=in.read(buf))!=-1){if(out.size()+n>LIMIT)throw new IOException("Large file");out.write(buf,0,n);}return out.toByteArray();
+    }
+    private String decode(byte[] bytes)throws IOException{
+        String s=StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString();
+        return s.startsWith("\uFEFF")?s.substring(1):s;
+    }
+    private void addBook(String name,String source){
+        if(source.getBytes(StandardCharsets.UTF_8).length>LIMIT){notice("Максимум 5 МБ");return;}
+        ReadingEngine e=new ReadingEngine(source);
+        if(e.words.isEmpty()){notice("В тексте нет слов");return;}
+        JSONObject b=new JSONObject();put(b,"id",UUID.randomUUID().toString());put(b,"title",name.trim().isEmpty()?"Без названия":name.trim());put(b,"words",e.words.size());put(b,"pos",0);put(b,"mode","Immersion");
+        try(FileOutputStream out=new FileOutputStream(file(b))){out.write(source.getBytes(StandardCharsets.UTF_8));}
+        catch(IOException ex){notice("Не удалось сохранить текст");return;}
+        books.put(b);saveBooks();home();
+    }
+    private void open(JSONObject b,String m){
+        try(FileInputStream in=new FileInputStream(file(b))){engine=new ReadingEngine(decode(readLimited(in)));}
+        catch(Exception e){notice("Не удалось открыть текст");return;}
+        if(engine.words.isEmpty()){notice("Пустой текст");return;}
+        book=b;lab=false;mode=m;pos=Math.max(0,Math.min(b.optInt("pos"),engine.words.size()));
+        if(pos==engine.words.size()){pos=0;notice("Книга завершена: начинаем заново");}
+        if(m.equals("Study")){study();return;}
+        focus=m.equals("Focus")||(m.equals("Hybrid")&&b.optBoolean("hybridFocus",false));
+        startSession();reader();
+    }
+    private void startSession(){
+        activeMs=0;clockOn=false;wallStart=SystemClock.elapsedRealtime();sessionFrom=pos;maxPos=pos;breakAt=120000;
+        pauses=0;replays=0;rests=0;pageStack.clear();sessionMode=mode;playing=false;resting=false;
+    }
+    private long now(){return SystemClock.elapsedRealtime();}
+    private long active(){return activeMs+(clockOn?now()-clockStart:0);}
+    private void startClock(){if(!clockOn){clockStart=now();clockOn=true;}getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);}
+    private void stopClock(){if(clockOn){activeMs+=now()-clockStart;clockOn=false;}getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);}
+    private void savePosition(){
+        if(lab||book==null)return;put(book,"pos",pos);put(book,"mode",mode);put(book,"hybridFocus",focus);saveBooks();
+        prefs.edit().putInt("wpm",wpm).putInt("font",font).putBoolean("rest",autoRest).apply();
+    }
+    private void record(){
+        stopClock();savePosition();
+        int n=Math.max(0,maxPos-sessionFrom);
+        if(activeMs>=1000||n>0){
+            JSONObject x=new JSONObject();put(x,"date",System.currentTimeMillis());put(x,"title",lab?"Reading Lab":book.optString("title"));
+            put(x,"mode",sessionMode);put(x,"words",n);put(x,"active",activeMs);put(x,"wall",Math.max(1,now()-wallStart));put(x,"pauses",pauses);put(x,"rewinds",replays);put(x,"rests",rests);
+            history.put(x);if(history.length()>500)history.remove(0);prefs.edit().putString("history",history.toString()).apply();
+        }
+    }
+    private void reader(){
+        screen="reader";base(lab?"Reading Lab":mode,!focus);
+        body.addView(text(lab?"Пробный рассказ":book.optString("title"),19,TEXT));
+        LinearLayout nav=row();equal(nav,button("‹ Библиотека",this::leave));
+        if(mode.equals("Hybrid"))equal(nav,button(focus?"Страницы":"RSVP",()->{
+            stopPlayback();stopClock();focus=!focus;savePosition();reader();
+        }));
+        body.addView(nav);
+        status=text("",13,MUTED);body.addView(status);
+        if(focus){
+            pivot=new PivotView();body.addView(pivot,new LinearLayout.LayoutParams(-1,dp(200)));
+            LinearLayout controls=row();back=button("↶ Предложение",this::rewind);equal(controls,back);
+            play=button("▶ Читать",this::toggle);equal(controls,play);body.addView(controls);
+            rateLabel=text(wpm+" слов/мин",16,TEXT);body.addView(rateLabel);
+            SeekBar speed=new SeekBar(this);speed.setMax(14);speed.setProgress((wpm-200)/25);
+            speed.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+                public void onStartTrackingTouch(SeekBar s){}
+                public void onStopTrackingTouch(SeekBar s){savePosition();}
+                public void onProgressChanged(SeekBar s,int v,boolean user){wpm=200+25*v;rateLabel.setText(wpm+" слов/мин");}
+            });body.addView(speed);
+            Switch breaks=new Switch(this);breaks.setText("Перерыв 15 секунд каждые ~2 минуты");breaks.setTextColor(TEXT);breaks.setChecked(autoRest);
+            breaks.setOnCheckedChangeListener((b,c)->{autoRest=c;if(c)breakAt=active()+120000;savePosition();});body.addView(breaks);
+            label("Красная буква неподвижна. Скорость меняется без смены размера шрифта.");update();
+        }else{
+            LinearLayout tools=row();equal(tools,button("А−",()->{font=Math.max(15,font-1);savePosition();reader();}));equal(tools,button("А+",()->{font=Math.min(28,font+1);savePosition();reader();}));body.addView(tools);
+            pageEnd=engine.pageEnd(pos,100);pageButtons();
+            TextView p=text(engine.page(pos,pageEnd),font,TEXT);p.setTypeface(Typeface.SERIF);p.setLineSpacing(dp(4),1.2f);p.setPadding(dp(5),dp(8),dp(5),dp(8));body.addView(p);
+            pageButtons();update();startClock();
+        }
+    }
+    private void pageButtons(){
+        LinearLayout controls=row();Button prev=button("‹ Назад",()->{
+            if(pos==0)return;
+            pos=pageStack.isEmpty()?Math.max(0,pos-100):pageStack.pop();replays++;savePosition();reader();
+        });prev.setEnabled(pos>0);equal(controls,prev);
+        equal(controls,button(pageEnd>=engine.words.size()?"Завершить":"Далее ›",()->{
+            pageStack.push(pos);pos=pageEnd;maxPos=Math.max(maxPos,pos);savePosition();if(pos>=engine.words.size())complete();else reader();
+        }));body.addView(controls);
+    }
+    private void update(){
+        if(status!=null)status.setText(String.format(java.util.Locale.ROOT,"%d / %d слов · %d%%",Math.min(pos,engine.words.size()),engine.words.size(),pos*100/engine.words.size()));
+        if(pivot!=null&&focus)pivot.invalidate();
+    }
+    private void toggle(){
+        if(resting){endRest();return;}
+        if(playing){pauses++;stopPlayback();stopClock();savePosition();play.setText("▶ Продолжить");update();return;}
+        if(pos>=engine.words.size()){complete();return;}
+        playing=true;startClock();play.setText("Ⅱ Пауза");update();schedule();
+    }
+    private void schedule(){h.removeCallbacks(tick);h.postDelayed(tick,Math.max(1,Math.round(engine.duration(pos,wpm))));}
+    private void nextWord(){
+        if(!playing||!focus||!screen.equals("reader"))return;
+        boolean paragraph=engine.words.get(pos).paragraph;
+        pos++;maxPos=Math.max(maxPos,pos);
+        if(pos>=engine.words.size()){complete();return;}
+        if(pos%25==0)savePosition();
+        if(autoRest&&paragraph&&active()>=breakAt){beginRest();return;}
+        update();schedule();
+    }
+    private void rewind(){
+        if(resting)return;pos=engine.previousSentence(pos);replays++;savePosition();update();if(playing)schedule();
+    }
+    private void beginRest(){
+        stopPlayback();stopClock();resting=true;rests++;restEnd=now()+15000;breakAt=active()+120000;
+        play.setText("Продолжить сейчас");savePosition();restUpdate();
+    }
+    private void restUpdate(){
+        if(!resting)return;if(now()>=restEnd){endRest();return;}update();h.postDelayed(restTick,250);
+    }
+    private void endRest(){if(!resting)return;resting=false;h.removeCallbacks(restTick);toggle();}
+    private void stopPlayback(){playing=false;resting=false;h.removeCallbacks(tick);h.removeCallbacks(restTick);}
+    private void leave(){stopPlayback();record();if(lab){lab=false;labMenu();}else home();}
+    private void complete(){stopPlayback();record();if(lab){labQuiz();}else{home();notice("Чтение завершено");}}
+    private class PivotView extends View{
+        final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);float fitted=0;final Typeface tf=Typeface.create(Typeface.MONOSPACE,Typeface.BOLD);
+        PivotView(){super(MainActivity.this);setBackgroundColor(0xff08090d);}
+        @Override protected void onSizeChanged(int w,int h,int oldw,int oldh){
+            paint.setTypeface(tf);paint.setTextSize(100);float side=1;
+            for(ReadingEngine.Word word:engine.words){
+                int end=word.pivot+Character.charCount(word.text.codePointAt(word.pivot));
+                float a=paint.measureText(word.text.substring(word.pivot,end))/2;
+                side=Math.max(side,a+Math.max(paint.measureText(word.text.substring(0,word.pivot)),paint.measureText(word.text.substring(end))));
+            }
+            fitted=Math.max(1,Math.min(36*getResources().getDisplayMetrics().scaledDensity,(w/2f-dp(8))*100/side));
+        }
+        @Override protected void onDraw(Canvas c){
+            super.onDraw(c);float cx=getWidth()/2f,cy=getHeight()/2f;
+            paint.setColor(RED);paint.setStrokeWidth(dp(2));c.drawLine(cx,dp(20),cx,dp(39),paint);c.drawLine(cx,getHeight()-dp(39),cx,getHeight()-dp(20),paint);
+            paint.setTypeface(tf);paint.setTextSize(fitted==0?dp(25):fitted);paint.setTextAlign(Paint.Align.LEFT);
+            float baseline=cy-(paint.ascent()+paint.descent())/2;
+            if(resting){paint.setColor(TEXT);paint.setTextAlign(Paint.Align.CENTER);c.drawText("Отдых "+Math.max(0,(restEnd-now()+999)/1000),cx,baseline,paint);return;}
+            if(!playing||pos>=engine.words.size()){paint.setTextAlign(Paint.Align.CENTER);c.drawText("●",cx,baseline,paint);return;}
+            ReadingEngine.Word w=engine.words.get(pos);int end=w.pivot+Character.charCount(w.text.codePointAt(w.pivot));
+            String l=w.text.substring(0,w.pivot),p=w.text.substring(w.pivot,end),r=w.text.substring(end);
+            float half=paint.measureText(p)/2;
+            paint.setColor(TEXT);c.drawText(l,cx-half-paint.measureText(l),baseline,paint);c.drawText(r,cx+half,baseline,paint);
+            paint.setColor(RED);c.drawText(p,cx-half,baseline,paint);
+        }
+    }
+    private void study(){
+        screen="study";base("Study",true);title(book.optString("title"));label("Запиши основные мысли, пересказ и вопросы к тексту. Оценка свободных ответов выполняется человеком.");
+        EditText notes=new EditText(this);notes.setTextColor(TEXT);notes.setHintTextColor(MUTED);notes.setHint("Что запомнилось?");notes.setMinLines(8);notes.setGravity(Gravity.TOP);notes.setText(prefs.getString("notes:"+book.optString("id"),""));body.addView(notes);
+        body.addView(button("Сохранить заметки",()->{prefs.edit().putString("notes:"+book.optString("id"),notes.getText().toString()).apply();notice("Сохранено");}));
+        body.addView(button("Поделиться заметками",()->share(notes.getText().toString())));
+        body.addView(button("‹ Библиотека",this::home));
+    }
+    private void stats(){
+        screen="stats";base("Статистика",true);
+        long words=0,time=0,wall=0;for(int i=0;i<history.length();i++){JSONObject x=history.optJSONObject(i);words+=x.optInt("words");time+=x.optLong("active");wall+=x.optLong("wall");}
+        title("Пройдено слов: "+words);label("Сессий: "+history.length()+" · активное время: "+format(time)+" · полное время: "+format(wall));
+        label("Средний активный темп: "+(time==0?0:Math.round(words*60000.0/time))+" слов/мин");
+        label("Счётчик учитывает продвижение по тексту, а не повторные показы слов.");
+        for(int i=history.length()-1;i>=Math.max(0,history.length()-20);i--){
+            JSONObject x=history.optJSONObject(i);body.addView(text(x.optString("title")+" · "+x.optString("mode")+"\n"+x.optInt("words")+" слов · "+format(x.optLong("active"))+" · паузы "+x.optInt("pauses")+" · отдых "+x.optInt("rests"),14,TEXT));
+        }
+        if(prefs.contains("lastLab")){title("Последний Reading Lab");label(prefs.getString("lastLab",""));}
+        body.addView(button("Экспорт статистики JSON",()->share(history.toString())));
+        body.addView(button("‹ Библиотека",this::home));
+    }
+    private String format(long ms){long s=ms/1000;return String.format(java.util.Locale.ROOT,"%02d:%02d",s/60,s%60);}
+    private void share(String value){
+        Intent i=new Intent(Intent.ACTION_SEND);i.setType("text/plain");i.putExtra(Intent.EXTRA_TEXT,value);startActivity(Intent.createChooser(i,"Экспорт FOCUS"));
+    }
+    private void labMenu(){
+        screen="labmenu";base("Reading Lab",true);title("Пробное испытание");label("Независимый короткий рассказ. Сначала свободный пересказ, затем четыре вопроса, вариант «Не помню» и уверенность. Это демонстрация методики, не стандартизированный тест.");
+        body.addView(button("Обычное чтение",()->beginLab(false)));body.addView(button("Адаптивный RSVP",()->beginLab(true)));
+        body.addView(button("‹ Библиотека",this::home));
+    }
+    private void beginLab(boolean f){
+        engine=new ReadingEngine(DEMO);book=null;lab=true;focus=f;mode=f?"Focus":"Immersion";pos=0;startSession();reader();
+    }
+    private final String[] questions={"Что Лена нашла на столе рядом с письмами?","Почему она связалась с учителем?","Что она решила не продавать?","Почему она всё же собиралась продать мастерскую?"};
+    private final String[][] choices={{"Часы","Компас","Ключ","Карту"},{"Чтобы исполнить просьбу деда","Чтобы купить мастерскую","Чтобы найти письмо","Чтобы уехать"},{"Мастерскую","Компас","Лодку","Фотографию"},{"Она хотела сохранить всё имущество","Учитель запретил продажу","Она потеряла письма","Ей было важно исполнить просьбу, а не хранить все вещи"}};
+    private final int[] keys={1,0,2,3};
+    private final String[] confidence={"Точно помню","Сомневаюсь","Выбрала по логике","Угадала"};
+    private void labQuiz(){
+        screen="quiz";base("Reading Lab",true);title("Свободный пересказ");label("Напиши то, что помнишь, без вариантов ответа.");
+        EditText recall=new EditText(this);recall.setTextColor(TEXT);recall.setHint("Пересказ или «Не помню»");recall.setMinLines(4);body.addView(recall);
+        body.addView(button("Зафиксировать и перейти к вопросам",()->{
+            String value=recall.getText().toString().trim();if(value.isEmpty()){notice("Введи ответ или «Не помню»");return;}labQuestion(0,value,new int[4],new int[4]);
+        }));
+    }
+    private RadioGroup radio(String[] strings){
+        RadioGroup group=new RadioGroup(this);for(String s:strings){RadioButton r=new RadioButton(this);r.setId(View.generateViewId());r.setText(s);r.setTextColor(TEXT);group.addView(r);}return group;
+    }
+    private int selected(RadioGroup group){int id=group.getCheckedRadioButtonId();return id==-1?-1:group.indexOfChild(group.findViewById(id));}
+    private void labQuestion(int idx,String recall,int[] responses,int[] cert){
+        screen="quiz";base("Reading Lab",true);label("Вопрос "+(idx+1)+" / 4");title(questions[idx]);
+        String[] opts=java.util.Arrays.copyOf(choices[idx],5);opts[4]="Не помню / не уловила";
+        RadioGroup rg=radio(opts);body.addView(rg);TextView confTitle=text("Откуда ты знаешь ответ?",16,TEXT);body.addView(confTitle);
+        RadioGroup cg=radio(confidence);body.addView(cg);cg.setVisibility(View.GONE);confTitle.setVisibility(View.GONE);
+        rg.setOnCheckedChangeListener((g,id)->{boolean show=selected(rg)!=4;cg.clearCheck();cg.setVisibility(show?View.VISIBLE:View.GONE);confTitle.setVisibility(show?View.VISIBLE:View.GONE);});
+        body.addView(button("Далее",()->{
+            int a=selected(rg),c=selected(cg);if(a<0||(a!=4&&c<0)){notice("Выбери ответ и уверенность либо «Не помню»");return;}
+            responses[idx]=a;cert[idx]=c;if(idx<3)labQuestion(idx+1,recall,responses,cert);else labSurvey(recall,responses,cert);
+        }));
+    }
+    private void labSurvey(String recall,int[] a,int[] c){
+        screen="quiz";base("Reading Lab",true);title("Ощущения");
+        String[][] options={{"Яркие образы","Отдельные образы","Смысл без образов","Трудно следить"},{"5 — естественно","4 — комфортно","3 — усилие","2 — сложно","1 — очень сложно"},{"0 — нет","1 — едва заметная","2 — умеренная","3 — выраженная","4 — хотелось остановиться"},{"Такая же","Немного снизилась","Заметно снизилась","Теряла нить","Стала лучше"}};
+        String[] titles={"Погружение","Комфорт","Усталость глаз","Концентрация к концу"};
+        RadioGroup[] groups=new RadioGroup[4];for(int i=0;i<4;i++){label(titles[i]);groups[i]=radio(options[i]);body.addView(groups[i]);}
+        body.addView(button("Результат",()->{
+            StringBuilder sb=new StringBuilder();for(int i=0;i<4;i++){int j=selected(groups[i]);if(j<0){notice("Заполни все ощущения");return;}sb.append(titles[i]).append(": ").append(options[i][j]).append('\n');}
+            labResult(recall,a,c,sb.toString());
+        }));
+    }
+    private void labResult(String recall,int[] a,int[] c,String feelings){
+        screen="labresult";base("Reading Lab",true);int score=0,guess=0,guessRight=0,unknown=0,remember=0,logic=0,wrong=0,detail=0,meaning=0;
+        StringBuilder log=new StringBuilder();
+        for(int i=0;i<4;i++){
+            boolean ok=a[i]==keys[i];if(ok){score++;if(i==0||i==2)detail++;else meaning++;}
+            if(a[i]==4)unknown++;else{if(!ok)wrong++;if(c[i]==3){guess++;if(ok)guessRight++;}if(ok&&c[i]<=1)remember++;if(ok&&c[i]==2)logic++;}
+            log.append(questions[i]).append("\n").append(a[i]==4?"Не помню":choices[i][a[i]]+" — "+confidence[c[i]]).append(" | Правильный: ").append(choices[i][keys[i]]).append('\n');
+        }
+        String report="FOCUS Reading Lab\n"+mode+"\nЗакрытые: "+score+"/4\nБез угадывания: "+(score-guessRight)+"/4\nПамять: "+detail+"/2\nПонимание: "+meaning+"/2\nПравильные по памяти: "+remember+"\nВерная логика: "+logic+"\nУгадывание: "+guess+" (верных "+guessRight+")\nНе помню: "+unknown+"\nОшибок: "+wrong+"\n\nПересказ (не оценён): "+recall+"\n\n"+feelings+"\n"+log;
+        prefs.edit().putString("lastLab",report).apply();title(score+"/4");body.addView(text(report,15,TEXT));body.addView(button("Экспорт отчёта",()->share(report)));body.addView(button("‹ Библиотека",()->{lab=false;home();}));
+    }
+    @Override protected void onPause(){
+        super.onPause();if(screen.equals("reader")){stopPlayback();stopClock();savePosition();if(focus&&play!=null){play.setText("▶ Продолжить");update();}}
+    }
+    @Override protected void onResume(){super.onResume();if(screen.equals("reader")&&!focus)startClock();}
+    @Override protected void onDestroy(){h.removeCallbacksAndMessages(null);stopClock();if(screen.equals("reader")&&engine!=null){record();}super.onDestroy();}
+    @Override public void onBackPressed(){if(screen.equals("reader"))leave();else if(!screen.equals("home")){lab=false;home();}else super.onBackPressed();}
+}
+
