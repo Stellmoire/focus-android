@@ -37,7 +37,7 @@ public class FocusApplication extends Application {
     }
     static synchronized String report(Context c){
         File f=new File(c.getFilesDir(),"diagnostics.log");
-        String head="FOCUS Alpha 04 | Android API "+Build.VERSION.SDK_INT+"\n";
+        String head="FOCUS Alpha 05 | Android API "+Build.VERSION.SDK_INT+"\n";
         if(!f.isFile())return head+"Ошибки не зарегистрированы.";
         try(FileInputStream in=new FileInputStream(f)){return head+new String(BackupCodec.read(in,CAP),StandardCharsets.UTF_8);}
         catch(IOException e){return head+"Журнал недоступен.";}

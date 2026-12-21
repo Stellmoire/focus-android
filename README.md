@@ -29,3 +29,6 @@ Native dark UI inspired by the FOCUS in-chat prototypes: red O wordmark, app ico
 
 ### Permanent signing status
 The CI workflow supports a PKCS#12 signing store (alias focus) from repository Actions secrets FOCUS_SIGNING_P12 and FOCUS_SIGNING_PASSWORD. These must be provisioned by the repository owner via Settings → Secrets and variables → Actions. Keep the signing store and password in secure private storage; never commit them. A signed artifact is emitted only when both secrets are present. Until then debug previews have different certificates, and installing over an earlier debug build is not guaranteed. Export a backup from Alpha 03 or later before uninstalling. A permanent signing key cannot retroactively match a previous debug key.
+
+## Alpha 05 — adaptive launcher icon
+Android 8+ adaptive launcher icon, with independent full-bleed graphite background and foreground wordmark inside the adaptive safe area. Android 13+ monochrome layer supports themed icons on compatible launchers. Both icon and roundIcon use the adaptive resource. Reader and reading engine are unchanged.
