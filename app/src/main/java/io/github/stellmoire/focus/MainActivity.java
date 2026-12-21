@@ -55,7 +55,7 @@ public class MainActivity extends Activity {
         prefs=getSharedPreferences("focus",MODE_PRIVATE);
         books=array(prefs.getString("books","[]"));history=array(prefs.getString("history","[]"));recoverSession();migrateLabHistory();
         wpm=prefs.getInt("wpm",350);font=prefs.getInt("font",19);autoRest=prefs.getBoolean("rest",true);
-        home();
+        initializeProfiles();loadProfile();home();
     }
     private JSONArray array(String s){try{return new JSONArray(s);}catch(JSONException e){return new JSONArray();}}
     private void put(JSONObject obj,String key,Object value){try{obj.put(key,value);}catch(JSONException e){throw new IllegalStateException(e);}}
@@ -95,7 +95,7 @@ public class MainActivity extends Activity {
         logo.setSpan(new android.text.style.ForegroundColorSpan(RED),1,2,0);t.setText(logo);return t;
     }
     private void base(String title,boolean scroll){
-        root=column();root.setBackgroundColor(BG);root.setPadding(dp(16),dp(10),dp(16),dp(12));setContentView(root);
+        systemReaderUi(false);root=column();root.setBackgroundColor(BG);root.setPadding(dp(16),dp(10),dp(16),dp(12));setContentView(root);
         LinearLayout head=row();TextView brand=brand();equal(head,brand);
         TextView sub=text(title.equals("READING SYSTEM")?"":title,13,MUTED);head.addView(sub);
         if(title.equals("READING SYSTEM")){
@@ -164,7 +164,7 @@ public class MainActivity extends Activity {
         title("Мой FOCUS");
         addSpaced(body,modeCard("▥","Статистика","Скорость, время и история чтения",this::stats),8);
         addSpaced(body,modeCard("⚙","Сервис","Резервная копия и диагностика",this::maintenance),10);
-        label("Локальное чтение · Alpha 08. Удерживай карточку книги для удаления.");
+        label("Локальное чтение · Alpha 09. Удерживай карточку книги для удаления.");
     }
 
     private String libraryQuery="",collectionFilter="",librarySort="recent";
@@ -269,8 +269,8 @@ public class MainActivity extends Activity {
     private void pauseForLibraryDialog(){if(playing||resting){pauses++;stopPlayback();stopClock();play.setText("▶ Продолжить");update();savePosition();}}
     private void readerBookMenu(){
         pauseForLibraryDialog();
-        new AlertDialog.Builder(this).setTitle("Книга").setItems(new String[]{"Оглавление","Закладки","Добавить закладку и цитату","Поиск по тексту"},(d,i)->{
-            if(i==0)bookLocations(book,"chapters");else if(i==1)bookLocations(book,"bookmarks");else if(i==2)addBookmark();else readerSearch();
+        new AlertDialog.Builder(this).setTitle("Книга").setItems(new String[]{"Оглавление","Закладки","Добавить закладку и цитату","Поиск по тексту","Профиль чтения","Полноэкранный режим"},(d,i)->{
+            if(i==0)bookLocations(book,"chapters");else if(i==1)bookLocations(book,"bookmarks");else if(i==2)addBookmark();else if(i==3)readerSearch();else if(i==4)switchReadingProfile();else toggleFullReader();
         }).show();
     }
     private void readerLocations(String key){
@@ -448,14 +448,14 @@ public class MainActivity extends Activity {
         try(FileInputStream in=new FileInputStream(file(b))){engine=new ReadingEngine(decode(readLimited(in)));}
         catch(Exception e){FocusApplication.record(this,"open-book",e);notice("Не удалось открыть текст");return;}
         if(engine.words.isEmpty()){notice("Пустой текст");return;}
-        book=b;lab=false;mode=m;pos=Math.max(0,Math.min(b.optInt("pos"),engine.words.size()));
+        book=b;lab=false;fullReader=false;loadProfile();timing=new ReaderProfile.Timing(engine);mode=m;pos=Math.max(0,Math.min(b.optInt("pos"),engine.words.size()));
         if(pos==engine.words.size()){pos=0;notice("Книга завершена: начинаем заново");}
         if(m.equals("Study")){study();return;}
         focus=m.equals("Focus")||(m.equals("Hybrid")&&b.optBoolean("hybridFocus",false));
         startSession();reader();
     }
     private void startSession(){
-        activeMs=0;clockOn=false;wallStart=SystemClock.elapsedRealtime();sessionFrom=pos;maxPos=pos;breakAt=120000;
+        activeMs=0;clockOn=false;wallStart=SystemClock.elapsedRealtime();sessionFrom=pos;maxPos=pos;breakAt=currentProfile().interval*1000L;
         pauses=0;replays=0;rests=0;pageStack.clear();sessionMode=mode;playing=false;resting=false;sessionOpen=true;savePosition();
     }
     private long now(){return SystemClock.elapsedRealtime();}
@@ -465,12 +465,13 @@ public class MainActivity extends Activity {
     private JSONObject sessionSnapshot(){
         JSONObject x=new JSONObject();
         put(x,"date",System.currentTimeMillis());put(x,"title",lab?(activePack==null?"Reading Lab":activePack.title):book.optString("title"));
-        put(x,"mode",sessionMode);put(x,"words",Math.max(0,maxPos-sessionFrom));put(x,"active",active());
+        put(x,"mode",sessionMode);put(x,"profile",lab?"classic":profileId);put(x,"rhythm",currentProfile().rhythm);put(x,"words",Math.max(0,maxPos-sessionFrom));put(x,"active",active());
         put(x,"wall",Math.max(1,now()-wallStart));put(x,"pauses",pauses);put(x,"rewinds",replays);put(x,"rests",rests);
         return x;
     }
     private void savePosition(){
-        SharedPreferences.Editor ed=prefs.edit().putInt("wpm",wpm).putInt("font",font).putBoolean("rest",autoRest);
+        SharedPreferences.Editor ed=prefs.edit();
+        if(!lab){profile=profile.live(wpm,font,autoRest);ed.putString("profile:"+profileId,profile.json().toString()).putInt("wpm",wpm).putInt("font",font).putBoolean("rest",autoRest);}
         if(!lab&&book!=null){
             put(book,"pos",pos);put(book,"mode",mode);put(book,"hybridFocus",focus);put(book,"lastRead",System.currentTimeMillis());
             ed.putString("books",books.toString());
@@ -501,7 +502,7 @@ public class MainActivity extends Activity {
         prefs.edit().putString("history",history.toString()).remove("pendingSession").commit();
     }
     private void reader(){
-        screen="reader";base(lab?"Reading Lab":mode,!focus);
+        screen="reader";if(fullReader&&!lab){fullReadingLayout();return;}base(lab?"Reading Lab":mode,!focus);
         body.addView(text(lab?(activePack==null?"Пробный рассказ":activePack.title):book.optString("title"),19,TEXT));
         LinearLayout nav=row();equal(nav,button("‹ Библиотека",this::leave));
         if(mode.equals("Hybrid"))equal(nav,button(focus?"Страницы":"RSVP",()->{
@@ -521,13 +522,13 @@ public class MainActivity extends Activity {
                 public void onStopTrackingTouch(SeekBar s){savePosition();}
                 public void onProgressChanged(SeekBar s,int v,boolean user){wpm=200+25*v;rateLabel.setText(wpm+" слов/мин");}
             });body.addView(speed);
-            Switch breaks=new Switch(this);breaks.setText("Перерыв 15 секунд каждые ~2 минуты");breaks.setTextColor(TEXT);breaks.setChecked(autoRest);
-            breaks.setOnCheckedChangeListener((b,c)->{autoRest=c;if(c)breakAt=active()+120000;savePosition();});body.addView(breaks);
-            label("Красная буква неподвижна. Скорость меняется без смены размера шрифта.");update();
+            Switch breaks=new Switch(this);breaks.setText("Перерыв "+currentProfile().restSeconds+" сек. каждые ~"+currentProfile().interval+" сек.");breaks.setTextColor(TEXT);breaks.setChecked(autoRest);
+            breaks.setOnCheckedChangeListener((b,c)->{autoRest=c;if(c)breakAt=active()+currentProfile().interval*1000L;savePosition();});body.addView(breaks);
+            label("Опорная буква неподвижна. Скорость меняется без смены размера шрифта.");update();
         }else{
             LinearLayout tools=row();equal(tools,button("А−",()->{font=Math.max(15,font-1);savePosition();reader();}));equal(tools,button("А+",()->{font=Math.min(28,font+1);savePosition();reader();}));body.addView(tools);
             pageEnd=engine.pageEnd(pos,100);pageButtons();
-            TextView p=text(engine.page(pos,pageEnd),font,TEXT);p.setTypeface(Typeface.SERIF);p.setLineSpacing(dp(4),1.2f);p.setPadding(dp(5),dp(8),dp(5),dp(8));p.setBackground(surface(PANEL,14,true));p.setPadding(dp(14),dp(14),dp(14),dp(14));addSpaced(body,p,8);
+            TextView p=pageText();addSpaced(body,p,8);
             pageButtons();update();startClock();
         }
     }
@@ -550,7 +551,7 @@ public class MainActivity extends Activity {
         if(pos>=engine.words.size()){complete();return;}
         playing=true;startClock();play.setText("Ⅱ Пауза");update();schedule();
     }
-    private void schedule(){h.removeCallbacks(tick);h.postDelayed(tick,Math.max(1,Math.round(engine.duration(pos,wpm))));}
+    private void schedule(){h.removeCallbacks(tick);h.postDelayed(tick,Math.max(1,Math.round(lab||profile.rhythm==100?engine.duration(pos,wpm):timing.duration(pos,wpm,profile.rhythm))));}
     private void nextWord(){
         if(!playing||!focus||!screen.equals("reader"))return;
         boolean paragraph=engine.words.get(pos).paragraph;
@@ -564,7 +565,7 @@ public class MainActivity extends Activity {
         if(resting)return;pos=engine.previousSentence(pos);replays++;savePosition();update();if(playing)schedule();
     }
     private void beginRest(){
-        stopPlayback();stopClock();resting=true;rests++;restEnd=now()+15000;breakAt=active()+120000;
+        stopPlayback();stopClock();resting=true;rests++;restEnd=now()+currentProfile().restSeconds*1000L;breakAt=active()+currentProfile().interval*1000L;
         play.setText("Продолжить сейчас");savePosition();restUpdate();
     }
     private void restUpdate(){
@@ -572,11 +573,11 @@ public class MainActivity extends Activity {
     }
     private void endRest(){if(!resting)return;resting=false;h.removeCallbacks(restTick);toggle();}
     private void stopPlayback(){playing=false;resting=false;h.removeCallbacks(tick);h.removeCallbacks(restTick);}
-    private void leave(){stopPlayback();record();if(lab){lab=false;labMenu();}else home();}
-    private void complete(){stopPlayback();record();if(lab){if(activePack!=null)finishPackReading();else labQuiz();}else{home();notice("Чтение завершено");}}
+    private void leave(){stopPlayback();record();fullReader=false;systemReaderUi(false);if(lab){lab=false;labMenu();}else home();}
+    private void complete(){stopPlayback();record();fullReader=false;systemReaderUi(false);if(lab){if(activePack!=null)finishPackReading();else labQuiz();}else{home();notice("Чтение завершено");}}
     private class PivotView extends View{
-        final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);float fitted=0;final Typeface tf=Typeface.create(Typeface.MONOSPACE,Typeface.BOLD);
-        PivotView(){super(MainActivity.this);setBackgroundColor(0xff08090d);}
+        final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);float fitted=0;final ReaderProfile style=currentProfile();final Typeface tf=Typeface.create(style.typeface==0?Typeface.MONOSPACE:style.typeface==1?Typeface.SANS_SERIF:Typeface.SERIF,Typeface.BOLD);
+        PivotView(){super(MainActivity.this);setBackgroundColor(style.background());}
         @Override protected void onSizeChanged(int w,int h,int oldw,int oldh){
             paint.setTypeface(tf);paint.setTextSize(100);float side=1;
             for(ReadingEngine.Word word:engine.words){
@@ -584,20 +585,20 @@ public class MainActivity extends Activity {
                 float a=paint.measureText(word.text.substring(word.pivot,end))/2;
                 side=Math.max(side,a+Math.max(paint.measureText(word.text.substring(0,word.pivot)),paint.measureText(word.text.substring(end))));
             }
-            fitted=Math.max(1,Math.min(36*getResources().getDisplayMetrics().scaledDensity,(w/2f-dp(8))*100/side));
+            fitted=Math.max(1,Math.min(style.wordFont*getResources().getDisplayMetrics().scaledDensity,(w/2f-dp(8))*100/side));
         }
         @Override protected void onDraw(Canvas c){
             super.onDraw(c);float cx=getWidth()/2f,cy=getHeight()/2f;
-            paint.setColor(RED);paint.setStrokeWidth(dp(2));c.drawLine(cx,dp(20),cx,dp(39),paint);c.drawLine(cx,getHeight()-dp(39),cx,getHeight()-dp(20),paint);
+            paint.setColor(style.highlight());paint.setStrokeWidth(dp(2));if(style.guides){c.drawLine(cx,dp(20),cx,dp(39),paint);c.drawLine(cx,getHeight()-dp(39),cx,getHeight()-dp(20),paint);}
             paint.setTypeface(tf);paint.setTextSize(fitted==0?dp(25):fitted);paint.setTextAlign(Paint.Align.LEFT);
             float baseline=cy-(paint.ascent()+paint.descent())/2;
-            if(resting){paint.setColor(TEXT);paint.setTextAlign(Paint.Align.CENTER);c.drawText("Отдых "+Math.max(0,(restEnd-now()+999)/1000),cx,baseline,paint);return;}
+            if(resting){paint.setColor(style.foreground());paint.setTextAlign(Paint.Align.CENTER);c.drawText("Отдых "+Math.max(0,(restEnd-now()+999)/1000),cx,baseline,paint);return;}
             if(!playing||pos>=engine.words.size()){paint.setTextAlign(Paint.Align.CENTER);c.drawText("●",cx,baseline,paint);return;}
             ReadingEngine.Word w=engine.words.get(pos);int end=w.pivot+Character.charCount(w.text.codePointAt(w.pivot));
             String l=w.text.substring(0,w.pivot),p=w.text.substring(w.pivot,end),r=w.text.substring(end);
             float half=paint.measureText(p)/2;
-            paint.setColor(TEXT);c.drawText(l,cx-half-paint.measureText(l),baseline,paint);c.drawText(r,cx+half,baseline,paint);
-            paint.setColor(RED);c.drawText(p,cx-half,baseline,paint);
+            paint.setColor(style.foreground());c.drawText(l,cx-half-paint.measureText(l),baseline,paint);c.drawText(r,cx+half,baseline,paint);
+            paint.setColor(style.highlight());c.drawText(p,cx-half,baseline,paint);
         }
     }
     private void study(){
@@ -608,8 +609,120 @@ public class MainActivity extends Activity {
         body.addView(button("‹ Библиотека",this::home));
     }
 
+
+    private String profileId="classic";
+    private ReaderProfile profile;
+    private ReaderProfile.Timing timing;
+    private boolean fullReader=false;
+    private ReaderProfile currentProfile(){return lab?ReaderProfile.defaults("classic",wpm,font,autoRest):profile;}
+    private void initializeProfiles(){
+        SharedPreferences.Editor ed=prefs.edit();
+        for(String id:ReaderProfile.IDS)if(!prefs.contains("profile:"+id))ed.putString("profile:"+id,readProfile(id).json().toString());
+        ed.apply();
+    }
+    private void loadProfile(){
+        profileId=prefs.getString("reader-profile","classic");
+        if(!ReaderProfile.validId(profileId))profileId="classic";
+        profile=readProfile(profileId);
+        wpm=profile.speed;font=profile.pageFont;autoRest=profile.rests;
+    }
+    private ReaderProfile readProfile(String id){
+        String saved=prefs.getString("profile:"+id,null);
+        if(saved!=null)try{return new ReaderProfile(new JSONObject(saved));}catch(JSONException ignored){}
+        return ReaderProfile.defaults(id,prefs.getInt("wpm",350),prefs.getInt("font",19),prefs.getBoolean("rest",true));
+    }
+    private void profileMenu(){
+        screen="profiles";base("FOCUS • Чтение",true);title("Профили чтения");
+        label("Профили сохраняются независимо. Reading Lab использует стандартный ритм и параметры задания.");
+        for(String id:ReaderProfile.IDS){
+            ReaderProfile p=readProfile(id);
+            LinearLayout c=card();c.addView(text(ReaderProfile.name(id)+(id.equals(profileId)?" · активен":""),19,TEXT));
+            c.addView(text(p.speed+" слов/мин · ритм "+p.rhythm+"% · "+ReaderProfile.THEMES[p.theme],14,MUTED));
+            LinearLayout controls=row();equal(controls,primary("Выбрать",()->{prefs.edit().putString("reader-profile",id).apply();loadProfile();profileMenu();}));
+            equal(controls,button("Настроить",()->editProfile(id)));c.addView(controls);addSpaced(body,c,10);
+        }
+        addSpaced(body,button("‹ Сервис",this::maintenance),12);
+    }
+    private Spinner profileChoice(String label,String[] values,int selected){
+        label(label);Spinner spinner=new Spinner(this);
+        ArrayAdapter<String> a=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,values);
+        a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);spinner.setAdapter(a);spinner.setSelection(selected);body.addView(spinner);return spinner;
+    }
+    private SeekBar profileSlider(String label,int min,int max,int step,int value,String suffix){
+        TextView t=text(label+": "+value+suffix,15,TEXT);body.addView(t);
+        SeekBar s=new SeekBar(this);s.setMax((max-min)/step);s.setProgress((value-min)/step);
+        s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onStartTrackingTouch(SeekBar s){}
+            public void onStopTrackingTouch(SeekBar s){}
+            public void onProgressChanged(SeekBar s,int v,boolean user){t.setText(label+": "+(min+v*step)+suffix);}
+        });body.addView(s);return s;
+    }
+    private Switch profileSwitch(String title,boolean value){
+        Switch sw=new Switch(this);sw.setText(title);sw.setTextColor(TEXT);sw.setChecked(value);body.addView(sw);return sw;
+    }
+    private void editProfile(String id){
+        screen="profileedit";base("Профиль",true);title(ReaderProfile.name(id));ReaderProfile p=readProfile(id);
+        SeekBar speed=profileSlider("Скорость",200,550,25,p.speed," слов/мин");
+        SeekBar page=profileSlider("Шрифт страниц",15,28,1,p.pageFont," sp");
+        SeekBar word=profileSlider("Максимальный размер RSVP",20,60,1,p.wordFont," sp");
+        label("Размер RSVP фиксируется для всей книги и автоматически ограничивается шириной экрана.");
+        Spinner theme=profileChoice("Тема чтения",ReaderProfile.THEMES,p.theme);
+        Spinner type=profileChoice("Шрифт RSVP",ReaderProfile.FONTS,p.typeface);
+        Spinner accent=profileChoice("Опорная буква",ReaderProfile.ACCENTS,p.accent);
+        Switch guides=profileSwitch("Метки центра",p.guides);
+        SeekBar rhythm=profileSlider("Адаптивность ритма",0,200,25,p.rhythm,"%");
+        label("0% — равномерно, 100% — исходный алгоритм, 200% — усиленные паузы. Расчётный средний темп сохраняется.");
+        Switch rest=profileSwitch("Автоматический отдых",p.rests);
+        SeekBar interval=profileSlider("Интервал отдыха",30,600,15,p.interval," сек");
+        SeekBar seconds=profileSlider("Длительность отдыха",5,60,5,p.restSeconds," сек");
+        addSpaced(body,primary("Сохранить профиль",()->{
+            JSONObject o=new JSONObject();put(o,"speed",200+25*speed.getProgress());put(o,"pageFont",15+page.getProgress());put(o,"wordFont",20+word.getProgress());
+            put(o,"theme",theme.getSelectedItemPosition());put(o,"typeface",type.getSelectedItemPosition());put(o,"accent",accent.getSelectedItemPosition());
+            put(o,"guides",guides.isChecked());put(o,"rhythm",25*rhythm.getProgress());put(o,"rests",rest.isChecked());
+            put(o,"interval",30+15*interval.getProgress());put(o,"restSeconds",5+5*seconds.getProgress());
+            prefs.edit().putString("profile:"+id,new ReaderProfile(o).json().toString()).apply();loadProfile();profileMenu();
+        }),12);
+        addSpaced(body,button("Вернуть исходные настройки",()->{
+            ReaderProfile reset=ReaderProfile.defaults(id,350,19,true);prefs.edit().putString("profile:"+id,reset.json().toString()).apply();loadProfile();editProfile(id);
+        }),8);
+        addSpaced(body,button("‹ Отмена",this::profileMenu),8);
+    }
+    private void switchReadingProfile(){
+        pauseForLibraryDialog();stopClock();savePosition();
+        new AlertDialog.Builder(this).setTitle("Профиль чтения").setItems(ReaderProfile.NAMES,(d,i)->{
+            prefs.edit().putString("reader-profile",ReaderProfile.IDS[i]).apply();loadProfile();breakAt=active()+profile.interval*1000L;savePosition();reader();
+        }).setNegativeButton("Отмена",(d,w)->{if(!focus)startClock();}).setOnCancelListener(d->{if(!focus)startClock();}).show();
+    }
+    private void toggleFullReader(){
+        if(lab)return;stopPlayback();stopClock();savePosition();fullReader=!fullReader;reader();
+    }
+    private void systemReaderUi(boolean full){
+        // Legacy immersive flags remain supported on the Android 8+ target range.
+        getWindow().getDecorView().setSystemUiVisibility(full?(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION):0);
+    }
+    private void fullReadingLayout(){
+        root=column();root.setBackgroundColor(BG);root.setPadding(dp(12),dp(10),dp(12),dp(10));setContentView(root);body=root;
+        systemReaderUi(true);
+        LinearLayout nav=row();equal(nav,button("‹ Обычный экран",this::toggleFullReader));equal(nav,button("Закрыть",this::leave));body.addView(nav);
+        status=text("",13,MUTED);body.addView(status);
+        if(focus){
+            pivot=new PivotView();body.addView(pivot,new LinearLayout.LayoutParams(-1,0,1));
+            LinearLayout controls=row();equal(controls,button("↶ Предложение",this::rewind));play=primary("▶ Читать",this::toggle);equal(controls,play);addSpaced(body,controls,8);
+            label(wpm+" слов/мин · "+ReaderProfile.name(profileId));update();
+        }else{
+            pageEnd=engine.pageEnd(pos,100);pageButtons();
+            ScrollView scroll=new ScrollView(this);TextView p=pageText();scroll.addView(p);body.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+            pageButtons();update();startClock();
+        }
+    }
+    private TextView pageText(){
+        ReaderProfile p=currentProfile();TextView t=text(engine.page(pos,pageEnd),font,lab?TEXT:p.foreground());t.setTypeface(Typeface.SERIF);t.setLineSpacing(dp(4),1.2f);
+        t.setBackground(surface(lab||p.theme==0?PANEL:p.background(),14,true));t.setPadding(dp(14),dp(14),dp(14),dp(14));return t;
+    }
+
     private void maintenance(){
         screen="maintenance";base("FOCUS • Сервис",true);
+        addSpaced(body,modeCard("⚙","Профили чтения","Ритм, цвета, шрифты и перерывы",this::profileMenu),6);
         title("Резервная копия");
         label("Копия содержит книги, заметки, позицию, настройки и историю. JSON не зашифрован. Храни файл в безопасном месте.");
         body.addView(button("Экспорт резервной копии",()->backupPicker(true)));
@@ -656,7 +769,7 @@ public class MainActivity extends Activity {
         setMaintenanceBusy(true);
         final String snapshot=books.toString(), hist=history.toString();
         final java.util.Map<String,?> state=prefs.getAll();
-        final int savedWpm=wpm,savedFont=font;final boolean savedRest=autoRest;
+        final int savedWpm=profile.speed,savedFont=profile.pageFont;final boolean savedRest=profile.rests;
         new Thread(()->{
             try{
                 JSONArray list=new JSONArray(snapshot), outBooks=new JSONArray();
@@ -674,6 +787,9 @@ public class MainActivity extends Activity {
                 JSONObject backup=new JSONObject().put("format",BackupCodec.FORMAT).put("version",1)
                     .put("books",outBooks).put("history",new JSONArray(hist)).put("wpm",savedWpm)
                     .put("font",savedFont).put("rest",savedRest).put("lastLab",state.get("lastLab") instanceof String?state.get("lastLab"):"");
+                JSONObject profiles=new JSONObject();
+                for(String id:ReaderProfile.IDS){Object v=state.get("profile:"+id);if(v instanceof String)profiles.put(id,new ReaderProfile(new JSONObject((String)v)).json());}
+                backup.put("readerProfiles",profiles).put("readerProfile",state.get("reader-profile") instanceof String?state.get("reader-profile"):"classic");
                 byte[] bytes=backup.toString().getBytes(StandardCharsets.UTF_8);
                 if(bytes.length>BackupCodec.MAX_BYTES)throw new IOException("Слишком большая копия.");
                 try(OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
@@ -719,13 +835,18 @@ public class MainActivity extends Activity {
                         .putInt("wpm",input.optInt("wpm",350)).putInt("font",input.optInt("font",19))
                         .putBoolean("rest",input.optBoolean("rest",true)).putString("lastLab",input.optString("lastLab",""))
                         .remove("pendingSession");
+                    JSONObject restoredProfiles=input.optJSONObject("readerProfiles");
+                    if(restoredProfiles!=null){
+                        for(String id:ReaderProfile.IDS){JSONObject v=restoredProfiles.optJSONObject(id);if(v!=null)ed.putString("profile:"+id,new ReaderProfile(v).json().toString());else ed.remove("profile:"+id);}
+                        String id=input.optString("readerProfile","classic");ed.putString("reader-profile",ReaderProfile.validId(id)?id:"classic");
+                    }else{for(String id:ReaderProfile.IDS)ed.remove("profile:"+id);ed.putString("reader-profile","classic");}
                     if(!ed.commit()){
                         setMaintenanceBusy(false);notice("Ошибка записи настроек. Старые файлы сохранены.");return;
                     }
                     books=list;history=input.optJSONArray("history");
                     wpm=input.optInt("wpm",350);font=input.optInt("font",19);autoRest=input.optBoolean("rest",true);
                     for(int i=0;i<old.length();i++){JSONObject b=old.optJSONObject(i);if(b!=null)file(b).delete();}
-                    setMaintenanceBusy(false);home();notice("Резервная копия восстановлена");
+                    initializeProfiles();loadProfile();setMaintenanceBusy(false);home();notice("Резервная копия восстановлена");
                 });
             }catch(Exception e){for(File f:staged)f.delete();backupFailed("backup-restore",e);}
             catch(OutOfMemoryError e){for(File f:staged)f.delete();backupFailed("backup-restore-memory",e);}
@@ -840,7 +961,7 @@ public class MainActivity extends Activity {
         engine=new ReadingEngine(activePack.text);
         if(engine.words.isEmpty()){notice("В тексте нет слов");return;}
         book=null;lab=true;focus=activePack.mode.equals("Focus");mode=activePack.mode;pos=0;
-        wpm=activePack.wpm;autoRest=activePack.breaks;startSession();reader();
+        wpm=activePack.wpm;font=19;autoRest=activePack.breaks;fullReader=false;startSession();reader();
     }
     private void finishPackReading(){
         packReading=sessionSnapshot();put(packReading,"initialWpm",activePack.wpm);put(packReading,"finalWpm",wpm);
@@ -993,7 +1114,7 @@ public class MainActivity extends Activity {
     private JSONObject readingDraft(){
         JSONObject d=sessionSnapshot();
         put(d,"phase","reading");put(d,"attemptId",packAttemptId);put(d,"startedAt",packStartedAt);
-        put(d,"position",pos);put(d,"maxPosition",maxPos);put(d,"wpm",wpm);put(d,"autoRest",autoRest);put(d,"breakAt",breakAt);
+        put(d,"position",pos);put(d,"maxPosition",maxPos);put(d,"wpm",wpm);put(d,"font",font);put(d,"autoRest",autoRest);put(d,"breakAt",breakAt);
         return d;
     }
     private void resumePackReading(JSONObject d)throws JSONException{
@@ -1001,7 +1122,7 @@ public class MainActivity extends Activity {
         if(engine.words.isEmpty())throw new JSONException("Нет текста");
         int size=engine.words.size();
         pos=Math.max(0,Math.min(size,d.optInt("position")));
-        book=null;lab=true;focus=activePack.mode.equals("Focus");mode=activePack.mode;
+        book=null;lab=true;fullReader=false;font=ReaderProfile.clamp(d.optInt("font",19),15,28);focus=activePack.mode.equals("Focus");mode=activePack.mode;
         wpm=Math.max(200,Math.min(550,d.optInt("wpm",activePack.wpm)));autoRest=d.optBoolean("autoRest",activePack.breaks);
         activeMs=Math.max(0,d.optLong("active"));clockOn=false;wallStart=now()-Math.max(activeMs,d.optLong("wall"));
         sessionFrom=0;maxPos=Math.max(pos,Math.min(size,d.optInt("maxPosition",pos)));
@@ -1144,7 +1265,7 @@ public class MainActivity extends Activity {
 
 
     private void labMenu(){
-        activePack=null;lab=false;screen="labmenu";base("Reading Lab",true);
+        activePack=null;lab=false;fullReader=false;loadProfile();screen="labmenu";base("Reading Lab",true);
         addSpaced(body,primary("+ Импорт задания JSON",this::pickLabPackage),4);
         if(prefs.contains("lastPackResult"))addSpaced(body,button("Последний отчёт",()->showPackResult(prefs.getString("lastPackResult",""))),8);
         addSpaced(body,modeCard("▥","История и аналитика","Все результаты и сравнение режимов",this::labHistoryScreen),8);
@@ -1236,5 +1357,5 @@ public class MainActivity extends Activity {
     }
     @Override protected void onResume(){super.onResume();if(screen.equals("reader")&&!focus)startClock();}
     @Override protected void onDestroy(){h.removeCallbacksAndMessages(null);stopClock();if(screen.equals("reader")&&engine!=null){record();}super.onDestroy();}
-    @Override public void onBackPressed(){if(maintenanceBusy)return;if(screen.equals("packquiz")||screen.equals("packcover")||screen.equals("packresult")){labMenu();return;}if(screen.equals("reader"))leave();else if(!screen.equals("home")){lab=false;home();}else super.onBackPressed();}
+    @Override public void onBackPressed(){if(maintenanceBusy)return;if(screen.equals("profileedit")){profileMenu();return;}if(screen.equals("profiles")){maintenance();return;}if(screen.equals("packquiz")||screen.equals("packcover")||screen.equals("packresult")){labMenu();return;}if(screen.equals("reader")&&fullReader){toggleFullReader();return;}if(screen.equals("reader"))leave();else if(!screen.equals("home")){lab=false;home();}else super.onBackPressed();}
 }
