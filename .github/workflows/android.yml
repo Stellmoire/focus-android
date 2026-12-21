@@ -30,8 +30,39 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Unit tests, lint and debug APK
-        run: gradle --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+      - name: Unit tests, lint and APKs
+        run: gradle --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
+      - name: Sign release with persistent key
+        id: sign
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          FOCUS_SIGNING_P12: ${{ secrets.FOCUS_SIGNING_P12 }}
+          FOCUS_SIGNING_PASSWORD: ${{ secrets.FOCUS_SIGNING_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$FOCUS_SIGNING_P12" && -z "$FOCUS_SIGNING_PASSWORD" ]]; then
+            echo "::warning::Permanent signing not configured; only debug artifact is available."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          test -n "$FOCUS_SIGNING_P12"
+          test -n "$FOCUS_SIGNING_PASSWORD"
+          umask 077
+          keyfile="$(mktemp "$RUNNER_TEMP/focus.XXXXXXXX")"
+          trap 'rm -f "$keyfile"' EXIT
+          printf '%s' "$FOCUS_SIGNING_P12" | base64 --decode > "$keyfile"
+          mkdir -p app/build/outputs/apk/signed
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$keyfile" --ks-type PKCS12 --ks-key-alias focus --ks-pass env:FOCUS_SIGNING_PASSWORD --key-pass env:FOCUS_SIGNING_PASSWORD --out app/build/outputs/apk/signed/focus-release.apk app/build/outputs/apk/release/app-release-unsigned.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/signed/focus-release.apk
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: steps.sign.outputs.signed == 'true'
+        with:
+          name: focus-android-signed
+          path: app/build/outputs/apk/signed/focus-release.apk
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         if: always()
         with:
