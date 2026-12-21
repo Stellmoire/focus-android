@@ -29,7 +29,7 @@ import java.util.UUID;
 
 public class MainActivity extends Activity {
     private static final int BG=0xff121318, PANEL=0xff22242e, TEXT=0xffeeedf2, MUTED=0xffa4a8b6, RED=0xffff6275;
-    private static final int PICK=20, LIMIT=5*1024*1024;
+    private static final int PICK=20, BACKUP_OUT=21, BACKUP_IN=22, LIMIT=5*1024*1024;
     private final Handler h=new Handler(Looper.getMainLooper());
     private SharedPreferences prefs;
     private JSONArray books, history;
@@ -44,7 +44,7 @@ public class MainActivity extends Activity {
     private int pos=0, wpm=350, font=19, pageEnd=0, maxPos=0, sessionFrom=0;
     private long activeMs=0, clockStart=0, wallStart=0, breakAt=120000, restEnd=0;
     private int pauses=0, replays=0, rests=0;
-    private boolean clockOn=false;
+    private boolean clockOn=false, sessionOpen=false, maintenanceBusy=false;
     private final ArrayDeque<Integer> pageStack=new ArrayDeque<>();
     private final Runnable tick=this::nextWord;
     private final Runnable restTick=this::restUpdate;
@@ -53,7 +53,7 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
         prefs=getSharedPreferences("focus",MODE_PRIVATE);
-        books=array(prefs.getString("books","[]"));history=array(prefs.getString("history","[]"));
+        books=array(prefs.getString("books","[]"));history=array(prefs.getString("history","[]"));recoverSession();
         wpm=prefs.getInt("wpm",350);font=prefs.getInt("font",19);autoRest=prefs.getBoolean("rest",true);
         home();
     }
@@ -99,6 +99,7 @@ public class MainActivity extends Activity {
         }
         body.addView(button("Reading Lab — тест понимания",this::labMenu));
         body.addView(button("Моя статистика",this::stats));
+        body.addView(button("Резервная копия и диагностика",this::maintenance));
         label("Удерживай книгу в списке, чтобы удалить её. Версия 1.0 alpha.");
     }
     private void chooseBook(String m){
@@ -130,6 +131,7 @@ public class MainActivity extends Activity {
     }
     private void importError(String message,Throwable e){
         android.util.Log.e("FOCUS_IMPORT",message,e);
+        FocusApplication.record(this,"import",e);
         if(isFinishing()||isDestroyed())return;
         String reason=e.getMessage();
         new AlertDialog.Builder(this).setTitle("Ошибка импорта")
@@ -144,7 +146,10 @@ public class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
-        if(request!=PICK||result!=RESULT_OK||data==null||data.getData()==null)return;
+        if(result!=RESULT_OK||data==null||data.getData()==null)return;
+        if(request==BACKUP_OUT){exportBackup(data.getData());return;}
+        if(request==BACKUP_IN){confirmRestore(data.getData());return;}
+        if(request!=PICK)return;
         Uri uri=data.getData();
         new Thread(()->{
             try{
@@ -210,7 +215,7 @@ public class MainActivity extends Activity {
     }
     private void open(JSONObject b,String m){
         try(FileInputStream in=new FileInputStream(file(b))){engine=new ReadingEngine(decode(readLimited(in)));}
-        catch(Exception e){notice("Не удалось открыть текст");return;}
+        catch(Exception e){FocusApplication.record(this,"open-book",e);notice("Не удалось открыть текст");return;}
         if(engine.words.isEmpty()){notice("Пустой текст");return;}
         book=b;lab=false;mode=m;pos=Math.max(0,Math.min(b.optInt("pos"),engine.words.size()));
         if(pos==engine.words.size()){pos=0;notice("Книга завершена: начинаем заново");}
@@ -220,24 +225,45 @@ public class MainActivity extends Activity {
     }
     private void startSession(){
         activeMs=0;clockOn=false;wallStart=SystemClock.elapsedRealtime();sessionFrom=pos;maxPos=pos;breakAt=120000;
-        pauses=0;replays=0;rests=0;pageStack.clear();sessionMode=mode;playing=false;resting=false;
+        pauses=0;replays=0;rests=0;pageStack.clear();sessionMode=mode;playing=false;resting=false;sessionOpen=true;savePosition();
     }
     private long now(){return SystemClock.elapsedRealtime();}
     private long active(){return activeMs+(clockOn?now()-clockStart:0);}
     private void startClock(){if(!clockOn){clockStart=now();clockOn=true;}getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);}
     private void stopClock(){if(clockOn){activeMs+=now()-clockStart;clockOn=false;}getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);}
+    private JSONObject sessionSnapshot(){
+        JSONObject x=new JSONObject();
+        put(x,"date",System.currentTimeMillis());put(x,"title",lab?"Reading Lab":book.optString("title"));
+        put(x,"mode",sessionMode);put(x,"words",Math.max(0,maxPos-sessionFrom));put(x,"active",active());
+        put(x,"wall",Math.max(1,now()-wallStart));put(x,"pauses",pauses);put(x,"rewinds",replays);put(x,"rests",rests);
+        return x;
+    }
     private void savePosition(){
-        if(lab||book==null)return;put(book,"pos",pos);put(book,"mode",mode);put(book,"hybridFocus",focus);saveBooks();
-        prefs.edit().putInt("wpm",wpm).putInt("font",font).putBoolean("rest",autoRest).apply();
+        SharedPreferences.Editor ed=prefs.edit().putInt("wpm",wpm).putInt("font",font).putBoolean("rest",autoRest);
+        if(!lab&&book!=null){
+            put(book,"pos",pos);put(book,"mode",mode);put(book,"hybridFocus",focus);
+            ed.putString("books",books.toString());
+        }
+        if(sessionOpen)ed.putString("pendingSession",sessionSnapshot().toString());
+        ed.apply();
+    }
+    private void appendSession(JSONObject x){
+        if(x.optLong("active")>=1000||x.optInt("words")>0){
+            history.put(x);if(history.length()>500)history.remove(0);
+        }
+    }
+    private void recoverSession(){
+        String pending=prefs.getString("pendingSession",null);
+        if(pending==null)return;
+        try{appendSession(new JSONObject(pending));}
+        catch(JSONException e){FocusApplication.record(this,"recover-session",e);}
+        prefs.edit().putString("history",history.toString()).remove("pendingSession").commit();
     }
     private void record(){
-        stopClock();savePosition();
-        int n=Math.max(0,maxPos-sessionFrom);
-        if(activeMs>=1000||n>0){
-            JSONObject x=new JSONObject();put(x,"date",System.currentTimeMillis());put(x,"title",lab?"Reading Lab":book.optString("title"));
-            put(x,"mode",sessionMode);put(x,"words",n);put(x,"active",activeMs);put(x,"wall",Math.max(1,now()-wallStart));put(x,"pauses",pauses);put(x,"rewinds",replays);put(x,"rests",rests);
-            history.put(x);if(history.length()>500)history.remove(0);prefs.edit().putString("history",history.toString()).apply();
-        }
+        if(!sessionOpen)return;
+        stopClock();savePosition();appendSession(sessionSnapshot());
+        sessionOpen=false;
+        prefs.edit().putString("history",history.toString()).remove("pendingSession").commit();
     }
     private void reader(){
         screen="reader";base(lab?"Reading Lab":mode,!focus);
@@ -345,6 +371,131 @@ public class MainActivity extends Activity {
         body.addView(button("Поделиться заметками",()->share(notes.getText().toString())));
         body.addView(button("‹ Библиотека",this::home));
     }
+
+    private void maintenance(){
+        screen="maintenance";base("FOCUS • Сервис",true);
+        title("Резервная копия");
+        label("Копия содержит книги, заметки, позицию, настройки и историю. JSON не зашифрован. Храни файл в безопасном месте.");
+        body.addView(button("Экспорт резервной копии",()->backupPicker(true)));
+        body.addView(button("Восстановить из копии",()->backupPicker(false)));
+        title("Диагностика");
+        label("Журнал хранится только на устройстве. В него не включаются тексты, названия книг, заметки и сообщения исключений.");
+        body.addView(button("Просмотреть журнал",this::diagnostics));
+        body.addView(button("‹ Библиотека",()->{if(!maintenanceBusy)home();}));
+    }
+    private void diagnostics(){
+        screen="diagnostics";base("Диагностика",true);
+        String report=FocusApplication.report(this);
+        body.addView(text(report,13,TEXT));
+        body.addView(button("Поделиться журналом",()->share(report)));
+        body.addView(button("Очистить журнал",()->{FocusApplication.clear(this);diagnostics();}));
+        body.addView(button("‹ Назад",this::maintenance));
+    }
+    private void backupPicker(boolean export){
+        if(maintenanceBusy)return;
+        try{
+            Intent i=new Intent(export?Intent.ACTION_CREATE_DOCUMENT:Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType(export?"application/json":"*/*");
+            if(export)i.putExtra(Intent.EXTRA_TITLE,"FOCUS-backup-"+new java.text.SimpleDateFormat("yyyy-MM-dd",java.util.Locale.ROOT).format(new java.util.Date())+".json");
+            startActivityForResult(i,export?BACKUP_OUT:BACKUP_IN);
+        }catch(Exception e){importError("Не удалось открыть выбор файла",e);}
+    }
+    private void setMaintenanceBusy(boolean busy){
+        maintenanceBusy=busy;
+        if(screen.equals("maintenance"))
+            for(int i=0;i<body.getChildCount();i++)if(body.getChildAt(i) instanceof Button)body.getChildAt(i).setEnabled(!busy);
+    }
+    private void backupFailed(String operation,Throwable e){
+        runOnUiThread(()->{
+            setMaintenanceBusy(false);FocusApplication.record(this,operation,e);
+            if(!isFinishing()&&!isDestroyed())
+                new AlertDialog.Builder(this).setTitle("Операция не выполнена")
+                    .setMessage("Проверь формат файла, доступное место и разрешение на запись. "+e.getClass().getSimpleName())
+                    .setPositiveButton("Закрыть",null).show();
+        });
+    }
+    private void exportBackup(Uri uri){
+        if(maintenanceBusy)return;
+        setMaintenanceBusy(true);
+        final String snapshot=books.toString(), hist=history.toString();
+        final java.util.Map<String,?> state=prefs.getAll();
+        final int savedWpm=wpm,savedFont=font;final boolean savedRest=autoRest;
+        new Thread(()->{
+            try{
+                JSONArray list=new JSONArray(snapshot), outBooks=new JSONArray();
+                long total=0;
+                for(int i=0;i<list.length();i++){
+                    JSONObject b=list.getJSONObject(i);
+                    try(FileInputStream in=new FileInputStream(file(b))){
+                        byte[] bytes=BackupCodec.read(in,BackupCodec.MAX_TEXT);total+=bytes.length;
+                        if(total>BackupCodec.MAX_BYTES)throw new IOException("Слишком большая библиотека.");
+                        b.put("text",decode(bytes));
+                    }
+                    Object notes=state.get("notes:"+b.optString("id"));
+                    b.put("notes",notes instanceof String?notes:"");outBooks.put(b);
+                }
+                JSONObject backup=new JSONObject().put("format",BackupCodec.FORMAT).put("version",1)
+                    .put("books",outBooks).put("history",new JSONArray(hist)).put("wpm",savedWpm)
+                    .put("font",savedFont).put("rest",savedRest).put("lastLab",state.get("lastLab") instanceof String?state.get("lastLab"):"");
+                byte[] bytes=backup.toString().getBytes(StandardCharsets.UTF_8);
+                if(bytes.length>BackupCodec.MAX_BYTES)throw new IOException("Слишком большая копия.");
+                try(OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
+                    if(out==null)throw new IOException("Файл недоступен.");
+                    out.write(bytes);out.flush();
+                }
+                runOnUiThread(()->{setMaintenanceBusy(false);if(!isDestroyed())notice("Резервная копия сохранена");});
+            }catch(Exception e){backupFailed("backup-export",e);}
+            catch(OutOfMemoryError e){backupFailed("backup-export-memory",e);}
+        },"focus-backup").start();
+    }
+    private void confirmRestore(Uri uri){
+        if(maintenanceBusy)return;
+        new AlertDialog.Builder(this).setTitle("Восстановить библиотеку?")
+            .setMessage("Книги, заметки, настройки и статистика будут заменены содержимым копии. Сначала сохрани текущие данные, если они нужны.")
+            .setNegativeButton("Отмена",null).setPositiveButton("Восстановить",(d,w)->restoreBackup(uri)).show();
+    }
+    private void restoreBackup(Uri uri){
+        setMaintenanceBusy(true);
+        new Thread(()->{
+            java.util.ArrayList<File> staged=new java.util.ArrayList<>();
+            try{
+                JSONObject input;
+                try(InputStream in=getContentResolver().openInputStream(uri)){input=BackupCodec.parse(BackupCodec.read(in,BackupCodec.MAX_BYTES));}
+                JSONArray list=input.getJSONArray("books");
+                java.util.HashMap<String,String> notes=new java.util.HashMap<>();
+                for(int i=0;i<list.length();i++){
+                    JSONObject b=list.getJSONObject(i);
+                    File target=file(b);staged.add(target);
+                    try(FileOutputStream out=new FileOutputStream(target)){
+                        out.write(b.getString("text").getBytes(StandardCharsets.UTF_8));out.getFD().sync();
+                    }
+                    notes.put("notes:"+b.getString("id"),b.getString("notes"));
+                    b.remove("text");b.remove("notes");
+                }
+                runOnUiThread(()->{
+                    if(isDestroyed()||isFinishing()){for(File f:staged)f.delete();return;}
+                    JSONArray old=books;
+                    SharedPreferences.Editor ed=prefs.edit();
+                    for(String key:prefs.getAll().keySet())if(key.startsWith("notes:"))ed.remove(key);
+                    for(java.util.Map.Entry<String,String> e:notes.entrySet())ed.putString(e.getKey(),e.getValue());
+                    ed.putString("books",list.toString()).putString("history",input.optJSONArray("history").toString())
+                        .putInt("wpm",input.optInt("wpm",350)).putInt("font",input.optInt("font",19))
+                        .putBoolean("rest",input.optBoolean("rest",true)).putString("lastLab",input.optString("lastLab",""))
+                        .remove("pendingSession");
+                    if(!ed.commit()){
+                        setMaintenanceBusy(false);notice("Ошибка записи настроек. Старые файлы сохранены.");return;
+                    }
+                    books=list;history=input.optJSONArray("history");
+                    wpm=input.optInt("wpm",350);font=input.optInt("font",19);autoRest=input.optBoolean("rest",true);
+                    for(int i=0;i<old.length();i++){JSONObject b=old.optJSONObject(i);if(b!=null)file(b).delete();}
+                    setMaintenanceBusy(false);home();notice("Резервная копия восстановлена");
+                });
+            }catch(Exception e){for(File f:staged)f.delete();backupFailed("backup-restore",e);}
+            catch(OutOfMemoryError e){for(File f:staged)f.delete();backupFailed("backup-restore-memory",e);}
+        },"focus-restore").start();
+    }
+
     private void stats(){
         screen="stats";base("Статистика",true);
         long words=0,time=0,wall=0;for(int i=0;i<history.length();i++){JSONObject x=history.optJSONObject(i);words+=x.optInt("words");time+=x.optLong("active");wall+=x.optLong("wall");}
@@ -418,9 +569,11 @@ public class MainActivity extends Activity {
         prefs.edit().putString("lastLab",report).apply();title(score+"/4");body.addView(text(report,15,TEXT));body.addView(button("Экспорт отчёта",()->share(report)));body.addView(button("‹ Библиотека",()->{lab=false;home();}));
     }
     @Override protected void onPause(){
-        super.onPause();if(screen.equals("reader")){stopPlayback();stopClock();savePosition();if(focus&&play!=null){play.setText("▶ Продолжить");update();}}
+        super.onPause();if(screen.equals("reader")){stopPlayback();stopClock();savePosition();if(focus&&play!=null){play.setText("▶ Продолжить");update();}
+            // Flush preceding asynchronous checkpoints before leaving foreground.
+            prefs.edit().putLong("lastCheckpoint",System.currentTimeMillis()).commit();}
     }
     @Override protected void onResume(){super.onResume();if(screen.equals("reader")&&!focus)startClock();}
     @Override protected void onDestroy(){h.removeCallbacksAndMessages(null);stopClock();if(screen.equals("reader")&&engine!=null){record();}super.onDestroy();}
-    @Override public void onBackPressed(){if(screen.equals("reader"))leave();else if(!screen.equals("home")){lab=false;home();}else super.onBackPressed();}
+    @Override public void onBackPressed(){if(maintenanceBusy)return;if(screen.equals("reader"))leave();else if(!screen.equals("home")){lab=false;home();}else super.onBackPressed();}
 }

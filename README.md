@@ -20,3 +20,6 @@ APK: app/build/outputs/apk/debug/app-debug.apk
 
 ## Status / next steps
 This is an alpha, not a validated reading intervention. Real-device UI/timing checks are required. Initial import is TXT/paste only. EPUB/DOCX/PDF, full 4-open/16-closed research batteries, partial recall scoring, delayed recall, and durable export/backup remain future work.
+
+## Alpha 03
+The service menu exports and restores a local versioned JSON backup of books, notes, position, settings and up to 500 reading sessions. Restore replaces the current library only after validation and staging. Backup files are not encrypted; keep them private. Diagnostics are stored locally and shared only by explicit user action. Session checkpoints are persisted every 25 RSVP words, when changing pages and on backgrounding; recovery after abrupt termination can lose the last checkpoint interval. The RSVP timing and reader layout are unchanged.

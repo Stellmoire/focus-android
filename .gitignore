@@ -8,3 +8,7 @@
 *.keystore
 *.apk
 
+*.p12
+*.pfx
+*.pem
+*.key
