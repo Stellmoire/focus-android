@@ -143,21 +143,18 @@ public class MainActivity extends Activity {
     private void home(){
         screen="home";base("READING SYSTEM",true);
         title("Твоя библиотека");
-        LinearLayout actions=row();equal(actions,primary("+ TXT",this::pick));equal(actions,button("+ Вставить текст",this::paste));addSpaced(body,actions,6);
+        LinearLayout actions=row();equal(actions,primary("+ Книга",this::pick));equal(actions,button("+ Вставить текст",this::paste));addSpaced(body,actions,6);
         if(books.length()==0){
-            LinearLayout empty=card();empty.addView(text("Первый текст",19,TEXT));empty.addView(text("Добавь TXT или вставь текст, чтобы начать чтение. Всё хранится на телефоне.",14,MUTED));addSpaced(body,empty,10);
+            LinearLayout empty=card();empty.addView(text("Первый текст",19,TEXT));empty.addView(text("Добавь EPUB, FB2, DOCX, PDF или TXT. Всё хранится на телефоне.",14,MUTED));addSpaced(body,empty,10);
         }
-        for(int i=0;i<books.length();i++){
-            JSONObject b=books.optJSONObject(i);if(b==null)continue;
-            String name=b.optString("title");int size=b.optInt("words"),p=b.optInt("pos"),pct=size==0?0:Math.min(100,p*100/size);
-            LinearLayout entry=card();entry.setBackground(ripple(PANEL,16,true));
-            TextView bookTitle=text(name,18,TEXT);bookTitle.setTypeface(Typeface.DEFAULT_BOLD);entry.addView(bookTitle);
-            entry.addView(text(size+" слов · "+b.optString("mode","Immersion")+" · "+pct+"%",13,MUTED));
-            ProgressBar progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(100);progress.setProgress(pct);progress.setProgressTintList(android.content.res.ColorStateList.valueOf(RED));entry.addView(progress,new LinearLayout.LayoutParams(-1,dp(5)));
-            entry.setClickable(true);entry.setFocusable(true);entry.setOnClickListener(v->choose(b));
-            entry.setOnLongClickListener(v->{new AlertDialog.Builder(this).setTitle("Удалить «"+name+"»?").setNegativeButton("Отмена",null).setPositiveButton("Удалить",(d,w)->delete(b)).show();return true;});
-            addSpaced(body,entry,10);
-        }
+        LinearLayout filters=row();equal(filters,button("Сортировка",this::sortBooks));equal(filters,button("Коллекции",this::filterCollections));addSpaced(body,filters,8);
+        EditText search=new EditText(this);search.setSingleLine(true);search.setHint("Название или автор");search.setText(libraryQuery);
+        body.setFocusableInTouchMode(true);body.requestFocus();LinearLayout entries=column();body.addView(search);body.addView(entries);drawBooks(entries);
+        search.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence t,int a,int c,int f){}
+            public void onTextChanged(CharSequence t,int a,int b,int c){libraryQuery=t.toString();drawBooks(entries);}
+            public void afterTextChanged(android.text.Editable e){}
+        });
         title("Выбрать режим чтения");
         addSpaced(body,modeCard("▤","Immersion","Художественное погружение",()->chooseBook("Immersion")),8);
         addSpaced(body,modeCard("⊡","Focus","Одно слово · адаптивный RSVP",()->chooseBook("Focus")),10);
@@ -167,8 +164,153 @@ public class MainActivity extends Activity {
         title("Мой FOCUS");
         addSpaced(body,modeCard("▥","Статистика","Скорость, время и история чтения",this::stats),8);
         addSpaced(body,modeCard("⚙","Сервис","Резервная копия и диагностика",this::maintenance),10);
-        label("Локальное чтение · Alpha 07. Удерживай карточку книги для удаления.");
+        label("Локальное чтение · Alpha 08. Удерживай карточку книги для удаления.");
     }
+
+    private String libraryQuery="",collectionFilter="",librarySort="recent";
+    private void sortBooks(){
+        String[] names={"Недавно прочитанные","По названию","По автору","По прогрессу"};
+        String[] keys={"recent","title","author","progress"};
+        new AlertDialog.Builder(this).setTitle("Сортировка").setItems(names,(d,i)->{librarySort=keys[i];home();}).show();
+    }
+    private void filterCollections(){
+        java.util.TreeSet<String> names=new java.util.TreeSet<>();
+        for(int i=0;i<books.length();i++){String c=books.optJSONObject(i).optString("collection");if(!c.isEmpty())names.add(c);}
+        java.util.ArrayList<String> items=new java.util.ArrayList<>();items.add("Все книги");items.addAll(names);
+        new AlertDialog.Builder(this).setTitle("Коллекции").setItems(items.toArray(new String[0]),(d,i)->{collectionFilter=i==0?"":items.get(i);home();}).show();
+    }
+    private void drawBooks(LinearLayout entries){
+        entries.removeAllViews();java.util.ArrayList<JSONObject> list=new java.util.ArrayList<>();
+        String q=libraryQuery.trim().toLowerCase(java.util.Locale.ROOT);
+        for(int i=0;i<books.length();i++){
+            JSONObject b=books.optJSONObject(i);if(b==null)continue;
+            if(!collectionFilter.isEmpty()&&!collectionFilter.equals(b.optString("collection")))continue;
+            if(!(b.optString("title")+" "+b.optString("author")).toLowerCase(java.util.Locale.ROOT).contains(q))continue;
+            list.add(b);
+        }
+        list.sort((a,b)->{
+            switch(librarySort){
+                case "title":return a.optString("title").compareToIgnoreCase(b.optString("title"));
+                case "author":return a.optString("author").compareToIgnoreCase(b.optString("author"));
+                case "progress":return Double.compare(progress(b),progress(a));
+                default:return Long.compare(b.optLong("lastRead"),a.optLong("lastRead"));
+            }
+        });
+        if(!collectionFilter.isEmpty())entries.addView(text("Коллекция: "+collectionFilter,13,MUTED));
+        if(list.isEmpty())entries.addView(text("Нет книг по этому фильтру",14,MUTED));
+        for(JSONObject b:list){
+            String name=b.optString("title");int pct=(int)(progress(b)*100);
+            LinearLayout entry=row();entry.setPadding(dp(12),dp(12),dp(12),dp(12));entry.setBackground(ripple(PANEL,16,true));
+            entry.addView(bookCover(b),new LinearLayout.LayoutParams(dp(56),dp(80)));
+            LinearLayout info=column();TextView t=text(name,18,TEXT);t.setTypeface(Typeface.DEFAULT_BOLD);info.addView(t);
+            if(!b.optString("author").isEmpty())info.addView(text(b.optString("author"),13,MUTED));
+            info.addView(text(b.optString("format","TXT")+" · "+b.optInt("words")+" слов · "+pct+"%",13,MUTED));
+            ProgressBar p=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);p.setMax(100);p.setProgress(pct);p.setProgressTintList(android.content.res.ColorStateList.valueOf(RED));info.addView(p,new LinearLayout.LayoutParams(-1,dp(5)));
+            LinearLayout.LayoutParams ip=new LinearLayout.LayoutParams(0,-2,1);ip.leftMargin=dp(12);entry.addView(info,ip);
+            entry.setClickable(true);entry.setFocusable(true);entry.setOnClickListener(v->choose(b));
+            entry.setOnLongClickListener(v->{new AlertDialog.Builder(this).setTitle("Удалить «"+name+"»?").setNegativeButton("Отмена",null).setPositiveButton("Удалить",(d,w)->delete(b)).show();return true;});
+            addSpaced(entries,entry,10);
+        }
+    }
+    private double progress(JSONObject b){return Math.max(0,Math.min(1,b.optInt("pos")/(double)Math.max(1,b.optInt("words"))));}
+    private String encodeCover(byte[] bytes){
+        if(bytes==null||bytes.length==0)return "";
+        try{
+            android.graphics.BitmapFactory.Options o=new android.graphics.BitmapFactory.Options();o.inJustDecodeBounds=true;
+            android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.length,o);
+            if(o.outWidth<=0||o.outHeight<=0||o.outWidth>16000||o.outHeight>16000)return "";
+            o.inSampleSize=1;while(Math.max(o.outWidth,o.outHeight)/o.inSampleSize>512)o.inSampleSize*=2;
+            o.inJustDecodeBounds=false;android.graphics.Bitmap bm=android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.length,o);if(bm==null)return "";
+            ByteArrayOutputStream out=new ByteArrayOutputStream();bm.compress(android.graphics.Bitmap.CompressFormat.JPEG,80,out);bm.recycle();
+            return java.util.Base64.getEncoder().encodeToString(out.toByteArray());
+        }catch(Exception|OutOfMemoryError e){return "";}
+    }
+    private View bookCover(JSONObject b){
+        String encoded=b.optString("cover");
+        if(!encoded.isEmpty()&&encoded.length()<350000)try{
+            byte[] data=java.util.Base64.getDecoder().decode(encoded);
+            android.graphics.BitmapFactory.Options options=new android.graphics.BitmapFactory.Options();options.inJustDecodeBounds=true;
+            android.graphics.BitmapFactory.decodeByteArray(data,0,data.length,options);
+            if(options.outWidth>0&&options.outHeight>0&&options.outWidth<=16000&&options.outHeight<=16000){
+                options.inSampleSize=1;while(Math.max(options.outWidth,options.outHeight)/options.inSampleSize>512)options.inSampleSize*=2;
+                options.inJustDecodeBounds=false;android.graphics.Bitmap bitmap=android.graphics.BitmapFactory.decodeByteArray(data,0,data.length,options);
+                if(bitmap!=null){ImageView image=new ImageView(this);image.setImageBitmap(bitmap);image.setScaleType(ImageView.ScaleType.CENTER_CROP);image.setBackground(surface(PANEL,6,true));image.setClipToOutline(true);return image;}
+            }
+        }catch(Exception|OutOfMemoryError ignored){}
+        LinearLayout cover=column();cover.setGravity(Gravity.CENTER);cover.setPadding(dp(5),dp(5),dp(5),dp(5));cover.setBackground(surface(0xff33313d,6,true));
+        TextView logo=text("F",25,RED);logo.setTypeface(Typeface.SERIF,Typeface.BOLD);cover.addView(logo);TextView tag=text(b.optString("format","TXT"),11,TEXT);cover.addView(tag);return cover;
+    }
+    private void editMetadata(JSONObject b){
+        LinearLayout l=column();l.setPadding(dp(16),0,dp(16),0);
+        EditText name=new EditText(this),author=new EditText(this),collection=new EditText(this);
+        name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(500)});author.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(500)});collection.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(500)});
+        name.setHint("Название");name.setText(b.optString("title"));author.setHint("Автор");author.setText(b.optString("author"));collection.setHint("Коллекция");collection.setText(b.optString("collection"));
+        l.addView(name);l.addView(author);l.addView(collection);
+        new AlertDialog.Builder(this).setTitle("Книга").setView(l).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",(d,w)->{
+            String n=name.getText().toString().trim();if(!n.isEmpty())put(b,"title",n);put(b,"author",author.getText().toString().trim());put(b,"collection",collection.getText().toString().trim());saveBooks();choose(b);
+        }).show();
+    }
+    private void bookLocations(JSONObject b,String key){
+        JSONArray list=b.optJSONArray(key);if(list==null||list.length()==0){notice(key.equals("chapters")?"Оглавление не найдено":"Закладок пока нет");return;}
+        String[] names=new String[list.length()];
+        for(int i=0;i<names.length;i++){JSONObject x=list.optJSONObject(i);names[i]=x.optString("title")+" · "+(x.optInt("pos")+1)+" слово"+(x.optString("quote").isEmpty()?"":"\n"+x.optString("quote"))+(x.optString("note").isEmpty()?"":"\n"+x.optString("note"));}
+        new AlertDialog.Builder(this).setTitle(key.equals("chapters")?"Оглавление":"Закладки и цитаты").setItems(names,(d,i)->{
+            if(key.equals("bookmarks"))new AlertDialog.Builder(this).setTitle(list.optJSONObject(i).optString("title")).setItems(new String[]{"Перейти","Поделиться цитатой","Удалить"},(a,k)->{
+                JSONObject x=list.optJSONObject(i);
+                if(k==0)jumpBook(b,x.optInt("pos"));else if(k==1)share(x.optString("quote")+"\n"+x.optString("note"));else{list.remove(i);saveBooks();bookLocations(b,key);}
+            }).show();else jumpBook(b,list.optJSONObject(i).optInt("pos"));
+        }).show();
+    }
+    private void jumpBook(JSONObject b,int target){
+        if(screen.equals("reader")&&!lab&&book==b){
+            stopPlayback();record();pos=Math.max(0,Math.min(engine.words.size()-1,target));startSession();reader();
+        }else{put(b,"pos",Math.max(0,Math.min(b.optInt("words")-1,target)));saveBooks();String m=b.optString("mode","Immersion");open(b,m.equals("Study")?"Immersion":m);}
+    }
+    private void pauseForLibraryDialog(){if(playing||resting){pauses++;stopPlayback();stopClock();play.setText("▶ Продолжить");update();savePosition();}}
+    private void readerBookMenu(){
+        pauseForLibraryDialog();
+        new AlertDialog.Builder(this).setTitle("Книга").setItems(new String[]{"Оглавление","Закладки","Добавить закладку и цитату","Поиск по тексту"},(d,i)->{
+            if(i==0)bookLocations(book,"chapters");else if(i==1)bookLocations(book,"bookmarks");else if(i==2)addBookmark();else readerSearch();
+        }).show();
+    }
+    private void readerLocations(String key){
+        pauseForLibraryDialog();
+        new AlertDialog.Builder(this).setTitle("Навигация").setItems(new String[]{"Оглавление","Закладки"},(d,i)->bookLocations(book,i==0?"chapters":"bookmarks")).show();
+    }
+    private void addBookmark(){
+        pauseForLibraryDialog();int at=Math.min(pos,engine.words.size()-1);
+        String quote=engine.page(at,Math.min(engine.words.size(),at+18));
+        LinearLayout l=column();l.setPadding(dp(16),0,dp(16),0);l.addView(text(quote,15,TEXT));EditText note=new EditText(this);note.setHint("Заметка (необязательно)");l.addView(note);
+        new AlertDialog.Builder(this).setTitle("Закладка и цитата").setView(l).setNegativeButton("Отмена",null).setPositiveButton("Сохранить",(d,w)->{
+            JSONArray marks=book.optJSONArray("bookmarks");if(marks==null){marks=new JSONArray();put(book,"bookmarks",marks);}
+            JSONObject mark=new JSONObject();put(mark,"pos",at);put(mark,"title","Закладка "+(marks.length()+1));put(mark,"quote",quote);put(mark,"note",note.getText().toString());if(marks.length()>=2000){notice("Достигнут предел закладок");return;}marks.put(mark);saveBooks();notice("Закладка сохранена");
+        }).show();
+    }
+    private void readerSearch(){pauseForLibraryDialog();searchBook(book);}
+    private void searchBook(JSONObject b){
+        EditText input=new EditText(this);input.setSingleLine(true);input.setHint("Слово или фраза");
+        new AlertDialog.Builder(this).setTitle("Поиск по книге").setView(input).setNegativeButton("Отмена",null).setPositiveButton("Найти",(d,w)->{
+            String query=input.getText().toString().trim();if(query.isEmpty())return;
+            new Thread(()->{
+                try{
+                    ReadingEngine e;
+                    try(FileInputStream in=new FileInputStream(file(b))){e=new ReadingEngine(decode(readLimited(in)));}
+                    java.util.regex.Matcher matcher=java.util.regex.Pattern.compile(java.util.regex.Pattern.quote(query),java.util.regex.Pattern.CASE_INSENSITIVE|java.util.regex.Pattern.UNICODE_CASE).matcher(e.source);
+                    java.util.ArrayList<Integer> positions=new java.util.ArrayList<>();java.util.ArrayList<String> snippets=new java.util.ArrayList<>();
+                    while(matcher.find()&&positions.size()<100){
+                        int at=BookImport.wordAt(e,matcher.start());if(at>=e.words.size())continue;positions.add(at);
+                        snippets.add((at+1)+": "+e.page(Math.max(0,at-4),Math.min(e.words.size(),at+12)));
+                    }
+                    runOnUiThread(()->{
+                        if(isDestroyed()||isFinishing())return;
+                        if(positions.isEmpty()){notice("Ничего не найдено");return;}
+                        new AlertDialog.Builder(this).setTitle("Совпадения · "+positions.size()+(positions.size()==100?"+":"")).setItems(snippets.toArray(new String[0]),(a,i)->jumpBook(b,positions.get(i))).show();
+                    });
+                }catch(Exception e){runOnUiThread(()->importError("Не удалось выполнить поиск",e));}
+            },"focus-book-search").start();
+        }).show();
+    }
+
     private void chooseBook(String m){
         if(books.length()==0){notice("Сначала добавь текст");return;}
         String[] names=new String[books.length()];
@@ -176,11 +318,19 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle(m).setItems(names,(d,i)->open(books.optJSONObject(i),m)).show();
     }
     private void choose(JSONObject b){
-        String[] modes={"Продолжить · "+b.optString("mode","Immersion"),"Immersion","Focus","Hybrid","Study","С начала"};
-        new AlertDialog.Builder(this).setTitle(b.optString("title")).setItems(modes,(d,i)->{
-            if(i==5){put(b,"pos",0);saveBooks();open(b,"Immersion");}
-            else open(b,i==0?b.optString("mode","Immersion"):modes[i]);
-        }).show();
+        screen="bookdetail";base("Библиотека",true);
+        LinearLayout heading=row();heading.addView(bookCover(b),new LinearLayout.LayoutParams(dp(88),dp(122)));
+        LinearLayout words=column();TextView name=text(b.optString("title"),24,TEXT);name.setTypeface(Typeface.SERIF);words.addView(name);
+        words.addView(text(b.optString("author",""),14,MUTED));words.addView(text(b.optString("format","TXT")+" · "+b.optInt("words")+" слов",13,MUTED));
+        LinearLayout.LayoutParams wp=new LinearLayout.LayoutParams(0,-2,1);wp.leftMargin=dp(12);heading.addView(words,wp);addSpaced(body,heading,8);
+        addSpaced(body,primary("Продолжить · "+b.optString("mode","Immersion"),()->open(b,b.optString("mode","Immersion"))),12);
+        for(String m:new String[]{"Immersion","Focus","Hybrid","Study"})addSpaced(body,button(m,()->open(b,m)),6);
+        addSpaced(body,button("Оглавление",()->bookLocations(b,"chapters")),8);
+        addSpaced(body,button("Закладки и цитаты",()->bookLocations(b,"bookmarks")),6);
+        addSpaced(body,button("Поиск по тексту",()->searchBook(b)),6);
+        addSpaced(body,button("Название, автор и коллекция",()->editMetadata(b)),6);
+        addSpaced(body,button("С начала",()->{put(b,"pos",0);saveBooks();open(b,"Immersion");}),6);
+        addSpaced(body,button("‹ Библиотека",this::home),8);
     }
     private void saveBooks(){prefs.edit().putString("books",books.toString()).apply();}
     private File file(JSONObject b){return new File(getFilesDir(),b.optString("id")+".txt");}
@@ -230,13 +380,17 @@ public class MainActivity extends Activity {
                     if(c!=null&&c.moveToFirst())name=c.getString(0);
                 }catch(Exception ignored){}
                 String mime=getContentResolver().getType(uri);
-                boolean txt=name!=null&&name.toLowerCase(java.util.Locale.ROOT).endsWith(".txt");
-                if(!txt&&!"text/plain".equals(mime))throw new IOException("Выбери текстовый файл TXT.");
-                final String title=name==null?"Текст":txt?name.substring(0,name.length()-4):name;
+                String filename=name==null?"Книга":name, lower=filename.toLowerCase(java.util.Locale.ROOT);
+                int dot=filename.lastIndexOf('.');String fallback=dot>0?filename.substring(0,dot):filename;
                 try(InputStream in=getContentResolver().openInputStream(uri)){
-                    if(in==null)throw new IOException("Файл недоступен.");
-                    String source=decode(readLimited(in));
-                    prepareBook(title,source);
+                    byte[] data=BackupCodec.read(in,BookImport.INPUT_LIMIT);BookImport.Book imported;
+                    if(lower.endsWith(".epub")||"application/epub+zip".equals(mime))imported=BookImport.epub(data,fallback);
+                    else if(lower.endsWith(".fb2")||"application/x-fictionbook+xml".equals(mime))imported=BookImport.fb2(data,fallback);
+                    else if(lower.endsWith(".docx")||"application/vnd.openxmlformats-officedocument.wordprocessingml.document".equals(mime))imported=BookImport.docx(data,fallback);
+                    else if(lower.endsWith(".pdf")||"application/pdf".equals(mime))imported=PdfImport.read(this,data,fallback);
+                    else if(lower.endsWith(".txt")||"text/plain".equals(mime))imported=BookImport.plain(fallback,decode(data));
+                    else throw new IOException("Поддерживаются TXT, EPUB, FB2, DOCX и PDF.");
+                    prepareImportedBook(imported);
                 }
             }catch(Exception e){runOnUiThread(()->importError("Не удалось прочитать файл",e));}
             catch(OutOfMemoryError e){runOnUiThread(()->importError("Недостаточно памяти для файла",e));}
@@ -269,12 +423,17 @@ public class MainActivity extends Activity {
             catch(OutOfMemoryError e){runOnUiThread(()->importError("Недостаточно памяти для текста",e));}
         },"focus-paste").start();
     }
-    private void prepareBook(String name,String source)throws IOException{
+    private void prepareBook(String name,String source)throws IOException{prepareImportedBook(BookImport.plain(name,source));}
+    private void prepareImportedBook(BookImport.Book imported)throws IOException{
+        String name=imported.title,source=imported.text();
         byte[] bytes=source.getBytes(StandardCharsets.UTF_8);
         if(bytes.length>LIMIT)throw new IOException("Максимум 5 МБ.");
         ReadingEngine e=new ReadingEngine(source);
         if(e.words.isEmpty())throw new IOException("В тексте нет слов.");
         JSONObject b=new JSONObject();put(b,"id",UUID.randomUUID().toString());put(b,"title",name==null||name.trim().isEmpty()?"Без названия":name.trim());put(b,"words",e.words.size());put(b,"pos",0);put(b,"mode","Immersion");
+        put(b,"author",imported.author);put(b,"format",imported.format);
+        try{put(b,"chapters",imported.chapters(e));}catch(JSONException ex){throw new IOException(ex);}
+        String cover=encodeCover(imported.cover);if(!cover.isEmpty())put(b,"cover",cover);
         File target=file(b);
         try(FileOutputStream out=new FileOutputStream(target)){out.write(bytes);}
         catch(IOException ex){target.delete();throw ex;}
@@ -313,7 +472,7 @@ public class MainActivity extends Activity {
     private void savePosition(){
         SharedPreferences.Editor ed=prefs.edit().putInt("wpm",wpm).putInt("font",font).putBoolean("rest",autoRest);
         if(!lab&&book!=null){
-            put(book,"pos",pos);put(book,"mode",mode);put(book,"hybridFocus",focus);
+            put(book,"pos",pos);put(book,"mode",mode);put(book,"hybridFocus",focus);put(book,"lastRead",System.currentTimeMillis());
             ed.putString("books",books.toString());
         }
         if(sessionOpen){
@@ -348,6 +507,7 @@ public class MainActivity extends Activity {
         if(mode.equals("Hybrid"))equal(nav,button(focus?"Страницы":"RSVP",()->{
             stopPlayback();stopClock();focus=!focus;savePosition();reader();
         }));
+        if(!lab)equal(nav,button("Книга ⋯",this::readerBookMenu));
         body.addView(nav);
         status=text("",13,MUTED);body.addView(status);
         if(focus){

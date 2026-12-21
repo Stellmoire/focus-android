@@ -34,6 +34,7 @@ final class BackupCodec {
             book.put("id",UUID.randomUUID().toString()).put("title",title).put("text",text)
                 .put("words",engine.words.size()).put("pos",Math.max(0,Math.min(engine.words.size(),src.optInt("pos"))))
                 .put("mode",mode).put("hybridFocus",src.optBoolean("hybridFocus")).put("notes",src.optString("notes",""));
+            BookImport.copyMetadata(src,book,engine.words.size());
             result.put(book);
         }
         JSONArray hist=input.getJSONArray("history");
