@@ -29,7 +29,7 @@ import java.util.UUID;
 
 public class MainActivity extends Activity {
     private static final int BG=0xff121318, PANEL=0xff22242e, TEXT=0xffeeedf2, MUTED=0xffa4a8b6, RED=0xffff6275;
-    private static final int PICK=20, BACKUP_OUT=21, BACKUP_IN=22, LIMIT=5*1024*1024;
+    private static final int PICK=20, BACKUP_OUT=21, BACKUP_IN=22, LAB_IN=23, LAB_OUT=24, LIMIT=5*1024*1024;
     private final Handler h=new Handler(Looper.getMainLooper());
     private SharedPreferences prefs;
     private JSONArray books, history;
@@ -167,7 +167,7 @@ public class MainActivity extends Activity {
         title("Мой FOCUS");
         addSpaced(body,modeCard("▥","Статистика","Скорость, время и история чтения",this::stats),8);
         addSpaced(body,modeCard("⚙","Сервис","Резервная копия и диагностика",this::maintenance),10);
-        label("Локальное чтение · Alpha 04. Удерживай карточку книги для удаления.");
+        label("Локальное чтение · Alpha 06. Удерживай карточку книги для удаления.");
     }
     private void chooseBook(String m){
         if(books.length()==0){notice("Сначала добавь текст");return;}
@@ -216,6 +216,8 @@ public class MainActivity extends Activity {
         if(result!=RESULT_OK||data==null||data.getData()==null)return;
         if(request==BACKUP_OUT){exportBackup(data.getData());return;}
         if(request==BACKUP_IN){confirmRestore(data.getData());return;}
+        if(request==LAB_IN){importLabPackage(data.getData());return;}
+        if(request==LAB_OUT){exportPackResult(data.getData());return;}
         if(request!=PICK)return;
         Uri uri=data.getData();
         new Thread(()->{
@@ -300,7 +302,7 @@ public class MainActivity extends Activity {
     private void stopClock(){if(clockOn){activeMs+=now()-clockStart;clockOn=false;}getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);}
     private JSONObject sessionSnapshot(){
         JSONObject x=new JSONObject();
-        put(x,"date",System.currentTimeMillis());put(x,"title",lab?"Reading Lab":book.optString("title"));
+        put(x,"date",System.currentTimeMillis());put(x,"title",lab?(activePack==null?"Reading Lab":activePack.title):book.optString("title"));
         put(x,"mode",sessionMode);put(x,"words",Math.max(0,maxPos-sessionFrom));put(x,"active",active());
         put(x,"wall",Math.max(1,now()-wallStart));put(x,"pauses",pauses);put(x,"rewinds",replays);put(x,"rests",rests);
         return x;
@@ -334,7 +336,7 @@ public class MainActivity extends Activity {
     }
     private void reader(){
         screen="reader";base(lab?"Reading Lab":mode,!focus);
-        body.addView(text(lab?"Пробный рассказ":book.optString("title"),19,TEXT));
+        body.addView(text(lab?(activePack==null?"Пробный рассказ":activePack.title):book.optString("title"),19,TEXT));
         LinearLayout nav=row();equal(nav,button("‹ Библиотека",this::leave));
         if(mode.equals("Hybrid"))equal(nav,button(focus?"Страницы":"RSVP",()->{
             stopPlayback();stopClock();focus=!focus;savePosition();reader();
@@ -404,7 +406,7 @@ public class MainActivity extends Activity {
     private void endRest(){if(!resting)return;resting=false;h.removeCallbacks(restTick);toggle();}
     private void stopPlayback(){playing=false;resting=false;h.removeCallbacks(tick);h.removeCallbacks(restTick);}
     private void leave(){stopPlayback();record();if(lab){lab=false;labMenu();}else home();}
-    private void complete(){stopPlayback();record();if(lab){labQuiz();}else{home();notice("Чтение завершено");}}
+    private void complete(){stopPlayback();record();if(lab){if(activePack!=null)finishPackReading();else labQuiz();}else{home();notice("Чтение завершено");}}
     private class PivotView extends View{
         final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);float fitted=0;final Typeface tf=Typeface.create(Typeface.MONOSPACE,Typeface.BOLD);
         PivotView(){super(MainActivity.this);setBackgroundColor(0xff08090d);}
@@ -590,8 +592,219 @@ public class MainActivity extends Activity {
     private void share(String value){
         Intent i=new Intent(Intent.ACTION_SEND);i.setType("text/plain");i.putExtra(Intent.EXTRA_TEXT,value);startActivity(Intent.createChooser(i,"Экспорт FOCUS"));
     }
+
+    private LabPackage activePack;
+    private String packKey;
+    private JSONArray packAnswers;
+    private JSONObject packReading;
+    private int packIndex;
+    private String pendingResult="";
+    private File packageDir(){
+        File dir=new File(getFilesDir(),"lab-packages");dir.mkdirs();return dir;
+    }
+    private void pickLabPackage(){
+        try{
+            Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);startActivityForResult(i,LAB_IN);
+        }catch(Exception e){importError("Не удалось открыть выбор задания",e);}
+    }
+    private void importLabPackage(Uri uri){
+        if(maintenanceBusy)return;maintenanceBusy=true;
+        new Thread(()->{
+            File target=null;
+            try{
+                byte[] bytes;
+                try(InputStream in=getContentResolver().openInputStream(uri)){bytes=BackupCodec.read(in,LabPackage.MAX_BYTES);}
+                LabPackage pack=new LabPackage(new JSONObject(decode(bytes)));
+                String key=UUID.randomUUID().toString();
+                target=new File(packageDir(),key+".json");
+                try(FileOutputStream out=new FileOutputStream(target)){out.write(pack.data.toString().getBytes(StandardCharsets.UTF_8));out.getFD().sync();}
+                final String savedKey=key;
+                runOnUiThread(()->{
+                    maintenanceBusy=false;if(isDestroyed()||isFinishing())return;
+                    notice("Задание добавлено");showPack(pack,savedKey);
+                });
+            }catch(Exception e){
+                if(target!=null)target.delete();
+                runOnUiThread(()->{maintenanceBusy=false;importError("Не удалось импортировать задание Reading Lab",e);});
+            }
+        },"focus-lab-import").start();
+    }
+    private LabPackage loadPack(File file)throws Exception{
+        try(FileInputStream in=new FileInputStream(file)){
+            return new LabPackage(new JSONObject(decode(BackupCodec.read(in,LabPackage.MAX_BYTES))));
+        }
+    }
+    private void listPacks(){
+        File[] files=packageDir().listFiles((dir,name)->name.endsWith(".json"));
+        if(files==null||files.length==0){label("Импортируй подготовленный JSON, чтобы пройти своё задание.");return;}
+        java.util.Arrays.sort(files,(a,b)->Long.compare(b.lastModified(),a.lastModified()));
+        for(File f:files){
+            try{
+                LabPackage p=loadPack(f);String key=f.getName().substring(0,f.getName().length()-5);
+                addSpaced(body,modeCard("◉",p.title,p.questions.length()+" вопросов · "+(p.text.trim().isEmpty()?"опрос":p.mode),()->showPack(p,key)),8);
+            }catch(Exception e){FocusApplication.record(this,"lab-load",e);}
+        }
+    }
+    private void showPack(LabPackage pack,String key){
+        activePack=pack;packKey=key;screen="packcover";base("Reading Lab",true);
+        LinearLayout c=card();TextView tag=text("READING LAB / "+pack.id,12,MUTED);tag.setLetterSpacing(.08f);c.addView(tag);
+        TextView heading=text(pack.title,27,TEXT);heading.setTypeface(Typeface.SERIF);c.addView(heading);
+        c.addView(text(pack.questions.length()+" вопросов · "+(pack.text.trim().isEmpty()?"без этапа чтения":new ReadingEngine(pack.text).words.size()+" слов"),14,MUTED));
+        if(!pack.text.trim().isEmpty())c.addView(text(pack.mode+(pack.mode.equals("Focus")?" · "+pack.wpm+" слов/мин · "+(pack.breaks?"с перерывами":"без перерывов"):" · свободный темп"),14,MUTED));
+        addSpaced(body,c,8);
+        String draft=prefs.getString("lab-draft:"+key,null);
+        if(draft!=null)addSpaced(body,primary("Продолжить ответы",()->resumePack(draft)),12);
+        addSpaced(body,button(draft==null?"Начать задание":"Начать заново",()->{
+            if(draft==null)startPack();
+            else new AlertDialog.Builder(this).setTitle("Начать заново?").setMessage("Незавершённые ответы будут заменены.")
+                .setNegativeButton("Отмена",null).setPositiveButton("Начать",(d,w)->startPack()).show();
+        }),10);
+        addSpaced(body,button("‹ Reading Lab",this::labMenu),10);
+    }
+    private void startPack(){
+        packAnswers=new JSONArray();packReading=new JSONObject();packIndex=0;
+        SharedPreferences.Editor reset=prefs.edit().remove("lab-draft:"+packKey);
+        for(int i=0;i<activePack.questions.length();i++)reset.remove("lab-input:"+packKey+":"+i);
+        reset.apply();
+        if(activePack.text.trim().isEmpty()){savePackDraft();packQuestion();return;}
+        engine=new ReadingEngine(activePack.text);
+        if(engine.words.isEmpty()){notice("В тексте нет слов");return;}
+        book=null;lab=true;focus=activePack.mode.equals("Focus");mode=activePack.mode;pos=0;
+        wpm=activePack.wpm;autoRest=activePack.breaks;startSession();reader();
+    }
+    private void finishPackReading(){
+        packReading=sessionSnapshot();put(packReading,"initialWpm",activePack.wpm);put(packReading,"finalWpm",wpm);
+        put(packReading,"totalWords",engine.words.size());put(packReading,"actualWpm",activeMs==0?0:Math.round(engine.words.size()*60000.0/activeMs));
+        put(packReading,"withBreaksWpm",Math.round(engine.words.size()*60000.0/Math.max(1,now()-wallStart)));
+        packAnswers=new JSONArray();packIndex=0;savePackDraft();packQuestion();
+    }
+    private void savePackDraft(){
+        try{
+            JSONObject draft=new JSONObject().put("answers",packAnswers).put("reading",packReading).put("index",packIndex);
+            prefs.edit().putString("lab-draft:"+packKey,draft.toString()).apply();
+        }catch(JSONException e){FocusApplication.record(this,"lab-draft",e);}
+    }
+    private void resumePack(String value){
+        try{
+            JSONObject draft=new JSONObject(value);packAnswers=draft.getJSONArray("answers");packReading=draft.getJSONObject("reading");
+            packIndex=draft.getInt("index");
+            if(packIndex<0||packIndex>activePack.questions.length()||packAnswers.length()!=packIndex)throw new JSONException("Некорректный черновик");
+            if(packIndex==activePack.questions.length())finishPack();else packQuestion();
+        }catch(Exception e){importError("Не удалось восстановить ответы",e);}
+    }
+    private void packQuestion(){
+        screen="packquiz";base("Reading Lab",true);
+        JSONObject q=activePack.questions.optJSONObject(packIndex);
+        String type=q.optString("type"),draftKey="lab-input:"+packKey+":"+packIndex;
+        label("Вопрос "+(packIndex+1)+" / "+activePack.questions.length()+" · "+(type.equals("open")?"Свободное воспоминание":type.equals("survey")?"Ощущения / проверка":"Память и понимание"));
+        ProgressBar progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(activePack.questions.length());progress.setProgress(packIndex+1);body.addView(progress);
+        title(q.optString("prompt"));
+        if(type.equals("open")){
+            EditText input=new EditText(this);input.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE|android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+            input.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);input.setTextColor(TEXT);input.setHintTextColor(MUTED);
+            input.setHint("Ответ своими словами…");input.setMinLines(5);input.setGravity(Gravity.TOP|Gravity.START);
+            input.setPadding(dp(12),dp(12),dp(12),dp(12));input.setBackground(surface(PANEL,12,true));
+            input.setText(prefs.getString(draftKey,""));body.addView(input);
+            input.addTextChangedListener(new android.text.TextWatcher(){
+                public void beforeTextChanged(CharSequence s,int st,int count,int after){}
+                public void onTextChanged(CharSequence s,int st,int before,int count){prefs.edit().putString(draftKey,s.toString()).apply();}
+                public void afterTextChanged(android.text.Editable e){}
+            });
+            label("Для диктовки нажми микрофон на клавиатуре. Можно исправить распознанный текст перед отправкой.");
+            CheckBox partial=new CheckBox(this);partial.setText("Помню частично");partial.setTextColor(TEXT);body.addView(partial);
+            addSpaced(body,primary("Далее",()->{
+                String value=input.getText().toString().trim();if(value.isEmpty()){notice("Введи ответ или выбери «Не помню»");return;}
+                JSONObject answer=new JSONObject();put(answer,"answer",value);put(answer,"recall",partial.isChecked()?"partial":"reported");
+                hideKeyboard(input);submitPack(answer,draftKey);
+            }),10);
+            addSpaced(body,button("Не помню / не могу сформулировать",()->{
+                JSONObject answer=new JSONObject();put(answer,"answer","");put(answer,"recall","unknown");hideKeyboard(input);submitPack(answer,draftKey);
+            }),8);
+        }else{
+            JSONArray options=q.optJSONArray("options");int n=options.length();boolean scored=type.equals("choice");
+            String[] labels=new String[n+(scored?1:0)];for(int i=0;i<n;i++)labels[i]=options.optString(i);
+            if(scored)labels[n]="Не помню / не уловила";
+            RadioGroup choicesView=radio(labels);body.addView(choicesView);
+            TextView confidenceTitle=text("Откуда ты знаешь ответ?",16,TEXT);
+            RadioGroup conf=radio(new String[]{"Точно помню","Скорее помню, но сомневаюсь","Выбрала по логике","Просто угадала"});
+            if(scored){
+                body.addView(confidenceTitle);body.addView(conf);confidenceTitle.setVisibility(View.GONE);conf.setVisibility(View.GONE);
+                choicesView.setOnCheckedChangeListener((g,id)->{
+                    boolean visible=selected(choicesView)>=0&&selected(choicesView)<n;conf.clearCheck();
+                    confidenceTitle.setVisibility(visible?View.VISIBLE:View.GONE);conf.setVisibility(visible?View.VISIBLE:View.GONE);
+                });
+            }
+            addSpaced(body,primary("Далее",()->{
+                int a=selected(choicesView),certainty=selected(conf);
+                if(a<0||(scored&&a<n&&certainty<0)){notice("Выбери вариант"+(scored?" и уверенность или «Не помню»":""));return;}
+                JSONObject answer=new JSONObject();put(answer,"selected",scored&&a==n?-1:a);if(scored)put(answer,"confidence",a==n?-1:certainty);
+                submitPack(answer,draftKey);
+            }),10);
+        }
+        addSpaced(body,button("Сохранить и выйти",this::labMenu),10);
+    }
+    private void hideKeyboard(View input){
+        android.view.inputmethod.InputMethodManager manager=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
+        if(manager!=null)manager.hideSoftInputFromWindow(input.getWindowToken(),0);
+    }
+    private void submitPack(JSONObject answer,String draftKey){
+        packAnswers.put(answer);packIndex++;prefs.edit().remove(draftKey).apply();savePackDraft();
+        if(packIndex==activePack.questions.length())finishPack();else packQuestion();
+    }
+    private void finishPack(){
+        try{
+            JSONObject result=activePack.summarize(packAnswers).put("reading",packReading).put("completedAt",System.currentTimeMillis());
+            result.put("confidenceLabels",new JSONArray(java.util.Arrays.asList("Точно помню","Сомневаюсь","По логике","Угадала")));
+            String output=result.toString(2);prefs.edit().putString("lastPackResult",output).remove("lab-draft:"+packKey).apply();
+            showPackResult(output);
+        }catch(JSONException e){importError("Не удалось сформировать отчёт",e);}
+    }
+    private void showPackResult(String output){
+        screen="packresult";base("Reading Lab",true);pendingResult=output;
+        try{
+            JSONObject result=new JSONObject(output),score=result.getJSONObject("score");
+            title(result.getString("title"));LinearLayout summary=card();
+            int total=score.optInt("total");summary.addView(text(total==0?"Опрос завершён":score.optInt("correct")+"/"+total,32,TEXT));
+            if(total>0){
+                summary.addView(text("Без заявленного угадывания: "+score.optInt("withoutGuess")+"/"+total,16,TEXT));
+                summary.addView(text("Память: "+score.optInt("memoryCorrect")+"/"+score.optInt("memoryTotal")+" · Понимание: "+score.optInt("understandingCorrect")+"/"+score.optInt("understandingTotal"),14,MUTED));
+                summary.addView(text("Не помню: "+score.optInt("unknown")+" · Угадывание: "+score.optInt("guessed")+" · Ошибок: "+score.optInt("wrong"),14,MUTED));
+            }
+            addSpaced(body,summary,8);label("Свободные ответы сохранены дословно. Их оценит человек, а не алгоритм.");
+            JSONArray a=result.getJSONArray("answers");
+            for(int i=0;i<a.length();i++){
+                JSONObject q=a.getJSONObject(i);LinearLayout item=card();item.addView(text(q.optString("prompt"),15,TEXT));
+                item.addView(text(q.optString("answer",""),14,MUTED));
+                if(q.optString("type").equals("choice"))item.addView(text("Правильный ответ: "+q.optString("correctAnswer"),13,MUTED));
+                addSpaced(body,item,8);
+            }
+        }catch(JSONException e){label("Отчёт сохранён. Можно экспортировать JSON.");}
+        addSpaced(body,primary("Сохранить отчёт JSON",this::pickResult),12);
+        addSpaced(body,button("Поделиться отчётом",()->share(output)),8);
+        addSpaced(body,button("Копировать отчёт",()->{
+            android.content.ClipboardManager cb=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+            if(cb!=null){cb.setPrimaryClip(android.content.ClipData.newPlainText("FOCUS result",output));notice("Отчёт скопирован");}
+        }),8);
+        addSpaced(body,button("‹ Reading Lab",this::labMenu),8);
+    }
+    private void pickResult(){
+        Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("application/json");i.putExtra(Intent.EXTRA_TITLE,"FOCUS-result.json");startActivityForResult(i,LAB_OUT);
+    }
+    private void exportPackResult(Uri uri){
+        String value=pendingResult.isEmpty()?prefs.getString("lastPackResult",""):pendingResult;
+        try(OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
+            if(out==null||value.isEmpty())throw new IOException("Отчёт недоступен");
+            out.write(value.getBytes(StandardCharsets.UTF_8));notice("Отчёт сохранён");
+        }catch(Exception e){importError("Не удалось сохранить отчёт",e);}
+    }
+
     private void labMenu(){
-        screen="labmenu";base("Reading Lab",true);
+        activePack=null;lab=false;screen="labmenu";base("Reading Lab",true);
+        addSpaced(body,primary("+ Импорт задания JSON",this::pickLabPackage),4);
+        if(prefs.contains("lastPackResult"))addSpaced(body,button("Последний отчёт",()->showPackResult(prefs.getString("lastPackResult",""))),8);
+        title("Мои задания");listPacks();title("Встроенный тест");
         LinearLayout cover=card();TextView eyebrow=text("READING LAB / DEMO",12,MUTED);eyebrow.setLetterSpacing(.10f);cover.addView(eyebrow);
         TextView name=text("Письмо из мастерской",27,TEXT);name.setTypeface(Typeface.SERIF);cover.addView(name);
         cover.addView(text("Новый короткий рассказ · свободный пересказ · 4 вопроса",14,MUTED));
@@ -602,7 +815,7 @@ public class MainActivity extends Activity {
         addSpaced(body,button("‹ Библиотека",this::home),10);
     }
     private void beginLab(boolean f){
-        engine=new ReadingEngine(DEMO);book=null;lab=true;focus=f;mode=f?"Focus":"Immersion";pos=0;startSession();reader();
+        activePack=null;engine=new ReadingEngine(DEMO);book=null;lab=true;focus=f;mode=f?"Focus":"Immersion";pos=0;startSession();reader();
     }
     private final String[] questions={"Что Лена нашла на столе рядом с письмами?","Почему она связалась с учителем?","Что она решила не продавать?","Почему она всё же собиралась продать мастерскую?"};
     private final String[][] choices={{"Часы","Компас","Ключ","Карту"},{"Чтобы исполнить просьбу деда","Чтобы купить мастерскую","Чтобы найти письмо","Чтобы уехать"},{"Мастерскую","Компас","Лодку","Фотографию"},{"Она хотела сохранить всё имущество","Учитель запретил продажу","Она потеряла письма","Ей было важно исполнить просьбу, а не хранить все вещи"}};
@@ -610,7 +823,7 @@ public class MainActivity extends Activity {
     private final String[] confidence={"Точно помню","Сомневаюсь","Выбрала по логике","Угадала"};
     private void labQuiz(){
         screen="quiz";base("Reading Lab",true);title("Свободный пересказ");label("Напиши то, что помнишь, без вариантов ответа.");
-        EditText recall=new EditText(this);recall.setTextColor(TEXT);recall.setHint("Пересказ или «Не помню»");recall.setMinLines(4);body.addView(recall);
+        EditText recall=new EditText(this);recall.setTextColor(TEXT);recall.setHint("Пересказ или «Не помню»");recall.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE|android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);recall.setMinLines(4);body.addView(recall);label("Можно диктовать через микрофон клавиатуры.");
         body.addView(button("Зафиксировать и перейти к вопросам",()->{
             String value=recall.getText().toString().trim();if(value.isEmpty()){notice("Введи ответ или «Не помню»");return;}labQuestion(0,value,new int[4],new int[4]);
         }));
@@ -658,5 +871,5 @@ public class MainActivity extends Activity {
     }
     @Override protected void onResume(){super.onResume();if(screen.equals("reader")&&!focus)startClock();}
     @Override protected void onDestroy(){h.removeCallbacksAndMessages(null);stopClock();if(screen.equals("reader")&&engine!=null){record();}super.onDestroy();}
-    @Override public void onBackPressed(){if(maintenanceBusy)return;if(screen.equals("reader"))leave();else if(!screen.equals("home")){lab=false;home();}else super.onBackPressed();}
+    @Override public void onBackPressed(){if(maintenanceBusy)return;if(screen.equals("packquiz")||screen.equals("packcover")||screen.equals("packresult")){labMenu();return;}if(screen.equals("reader"))leave();else if(!screen.equals("home")){lab=false;home();}else super.onBackPressed();}
 }
