@@ -383,12 +383,12 @@ public class MainActivity extends Activity {
                 String filename=name==null?"Книга":name, lower=filename.toLowerCase(java.util.Locale.ROOT);
                 int dot=filename.lastIndexOf('.');String fallback=dot>0?filename.substring(0,dot):filename;
                 try(InputStream in=getContentResolver().openInputStream(uri)){
-                    byte[] data=BackupCodec.read(in,BookImport.INPUT_LIMIT);BookImport.Book imported;
-                    if(lower.endsWith(".epub")||"application/epub+zip".equals(mime))imported=BookImport.epub(data,fallback);
-                    else if(lower.endsWith(".fb2")||"application/x-fictionbook+xml".equals(mime))imported=BookImport.fb2(data,fallback);
-                    else if(lower.endsWith(".docx")||"application/vnd.openxmlformats-officedocument.wordprocessingml.document".equals(mime))imported=BookImport.docx(data,fallback);
-                    else if(lower.endsWith(".pdf")||"application/pdf".equals(mime))imported=PdfImport.read(this,data,fallback);
-                    else if(lower.endsWith(".txt")||"text/plain".equals(mime))imported=BookImport.plain(fallback,decode(data));
+                    byte[] fileBytes=BackupCodec.read(in,BookImport.INPUT_LIMIT);BookImport.Book imported;
+                    if(lower.endsWith(".epub")||"application/epub+zip".equals(mime))imported=BookImport.epub(fileBytes,fallback);
+                    else if(lower.endsWith(".fb2")||"application/x-fictionbook+xml".equals(mime))imported=BookImport.fb2(fileBytes,fallback);
+                    else if(lower.endsWith(".docx")||"application/vnd.openxmlformats-officedocument.wordprocessingml.document".equals(mime))imported=BookImport.docx(fileBytes,fallback);
+                    else if(lower.endsWith(".pdf")||"application/pdf".equals(mime))imported=PdfImport.read(this,fileBytes,fallback);
+                    else if(lower.endsWith(".txt")||"text/plain".equals(mime))imported=BookImport.plain(fallback,decode(fileBytes));
                     else throw new IOException("Поддерживаются TXT, EPUB, FB2, DOCX и PDF.");
                     prepareImportedBook(imported);
                 }
