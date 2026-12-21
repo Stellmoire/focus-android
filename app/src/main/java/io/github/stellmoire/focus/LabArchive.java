@@ -104,6 +104,7 @@ final class LabArchive {
         for(int i=0;i<rows.length();i++){
             JSONObject r=rows.getJSONObject(i), read=r.optJSONObject("reading"),s=r.getJSONObject("score");
             if(read==null)read=new JSONObject();
+            if(r.has("parentResultId"))continue;
             if(!mode.equals("all")&&!mode.equals(read.optString("mode")))continue;
             runs++;int t=s.getInt("total");if(t>0){scored++;total+=t;right+=s.getInt("correct");}
             if(s.has("withoutGuess")){knownRight+=s.getInt("withoutGuess");knownTotal+=t;}

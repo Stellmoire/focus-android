@@ -47,6 +47,16 @@ final class LabPackage {
                 }
             }else throw new JSONException("Неизвестный тип вопроса.");
         }
+        if(obj.has("genre")&&!ReadingCoach.genre(obj.getString("genre")))throw new JSONException("Неизвестный жанр");
+        if(obj.has("parentResultId")){
+            java.util.UUID.fromString(obj.getString("parentResultId"));
+            if(!text.trim().isEmpty()||obj.optLong("dueAt",0)<=0||obj.has("delayedQuestions"))throw new JSONException("Некорректная отложенная проверка");
+        }
+        if(obj.has("delayedQuestions")){
+            JSONArray delayed=obj.getJSONArray("delayedQuestions");
+            if(delayed.length()==0)throw new JSONException("Пустая отложенная проверка");
+            new LabPackage(new JSONObject().put("format","focus-lab").put("version",1).put("id","validation").put("title","validation").put("questions",delayed));
+        }
         data=obj;
     }
     private static String required(JSONObject o,String key,int max)throws JSONException{
