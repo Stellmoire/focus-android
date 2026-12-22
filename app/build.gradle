@@ -7,10 +7,14 @@ android {
         minSdk 26
         targetSdk 34
         manifestPlaceholders = [focusLabel: 'FOCUS']
-        versionCode 11
-        versionName '1.0.0-beta01'
+        versionCode 12
+        versionName '1.0.0-beta02'
     }
     buildTypes {
+        release {
+            applicationIdSuffix '.stable'
+            manifestPlaceholders = [focusLabel: 'FOCUS']
+        }
         debug {
             applicationIdSuffix '.beta'
             versionNameSuffix '-preview'

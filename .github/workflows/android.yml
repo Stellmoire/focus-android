@@ -32,6 +32,14 @@ jobs:
           gradle-version: '8.9'
       - name: Unit tests, lint and APKs
         run: gradle --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
+      - name: Verify stable package metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -nE 's/^[[:space:]]*versionCode ([0-9]+)$/\1/p' app/build.gradle)"
+          test -n "$version"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging app/build/outputs/apk/release/app-release-unsigned.apk | grep "^package: name='io.github.stellmoire.focus.stable' versionCode='$version' "
+          grep -Ex '[0-9a-f]{64}' signing/stable-certificate.sha256
       - name: Sign release with persistent key
         id: sign
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
@@ -41,26 +49,35 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ -z "$FOCUS_SIGNING_P12" && -z "$FOCUS_SIGNING_PASSWORD" ]]; then
-            echo "::warning::Permanent signing not configured; only debug artifact is available."
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-            exit 0
+          if [[ -z "$FOCUS_SIGNING_P12" || -z "$FOCUS_SIGNING_PASSWORD" ]]; then
+            echo "::error::Stable release signing is not configured."
+            exit 1
           fi
-          test -n "$FOCUS_SIGNING_P12"
-          test -n "$FOCUS_SIGNING_PASSWORD"
           umask 077
           keyfile="$(mktemp "$RUNNER_TEMP/focus.XXXXXXXX")"
           trap 'rm -f "$keyfile"' EXIT
           printf '%s' "$FOCUS_SIGNING_P12" | base64 --decode > "$keyfile"
           mkdir -p app/build/outputs/apk/signed
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$keyfile" --ks-type PKCS12 --ks-key-alias focus --ks-pass env:FOCUS_SIGNING_PASSWORD --key-pass env:FOCUS_SIGNING_PASSWORD --out app/build/outputs/apk/signed/focus-release.apk app/build/outputs/apk/release/app-release-unsigned.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/signed/focus-release.apk
+          apk=app/build/outputs/apk/signed/focus-release.apk
+          cert="$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$apk")"
+          printf '%s\n' "$cert"
+          expected="$(cat signing/stable-certificate.sha256)"
+          actual="$(printf '%s\n' "$cert" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
+          test "$actual" = "$expected"
+          test "$(printf '%s\n' "$cert" | grep -c '^Signer #[0-9][0-9]* certificate SHA-256 digest: ')" -eq 1
+          version="$(sed -nE 's/^[[:space:]]*versionCode ([0-9]+)$/\1/p' app/build.gradle)"
+          test -n "$version"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | grep "^package: name='io.github.stellmoire.focus.stable' versionCode='$version' "
+          (cd app/build/outputs/apk/signed && sha256sum focus-release.apk > SHA256SUMS)
           echo "signed=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         if: steps.sign.outputs.signed == 'true'
         with:
           name: focus-android-signed
-          path: app/build/outputs/apk/signed/focus-release.apk
+          path: |
+            app/build/outputs/apk/signed/focus-release.apk
+            app/build/outputs/apk/signed/SHA256SUMS
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4

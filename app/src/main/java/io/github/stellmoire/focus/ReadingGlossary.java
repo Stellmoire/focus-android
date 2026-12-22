@@ -50,6 +50,19 @@ final class ReadingGlossary {
         return "Объясни по-русски простыми словами значение выражения: «"+bounded(query,200)+"». Укажи исторический или языковой контекст, если уместно. Не пересказывай произведение и не раскрывай дальнейший сюжет."+
             (excerpt.isEmpty()?"":"\nФрагмент только для контекста:\n"+bounded(excerpt,600));
     }
+    static JSONArray validateSaved(JSONArray saved)throws JSONException{
+        if(saved.length()>MAX_SAVED)throw new JSONException("Слишком большой личный словарь");
+        JSONArray clean=new JSONArray();HashSet<String> seen=new HashSet<>();
+        for(int i=0;i<saved.length();i++){
+            JSONObject row=saved.getJSONObject(i);
+            String term=field(row,"term",200),key=normalize(term);
+            Object value=row.get("definition");
+            if(key.isEmpty()||!seen.add(key)||!(value instanceof String)||((String)value).length()>1000)
+                throw new JSONException("Некорректная статья личного словаря");
+            clean.put(new JSONObject().put("term",term).put("label",term).put("definition",((String)value).trim()));
+        }
+        return clean;
+    }
     static JSONArray save(JSONArray saved,String term,String definition)throws JSONException{
         term=bounded(term,200);definition=bounded(definition,1000);String key=normalize(term);
         if(key.isEmpty())throw new JSONException("Введи слово");
