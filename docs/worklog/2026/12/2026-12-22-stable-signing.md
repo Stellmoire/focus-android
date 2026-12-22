@@ -1,8 +1,8 @@
 # Постоянная подпись и стабильный канал FOCUS
 Схема: 2
 Компоненты: Android release, CI, backup
-Приёмка: pending
-PR: pending
+Приёмка: 27/27 targeted JUnit PASS; exact-head CI pending
+PR: #6
 Связанные issues: #3
 Связанные записи: 2026-12-22-reading-glossary
 ## Перед началом
@@ -16,3 +16,8 @@ GH secret list подтвердил наличие обоих секретов. 
 | C01 | Stable signing, pinned certificate, glossary backup | 27/27 JUnit |
 
 CLI push with workflow change denied (OAuth workflow scope); full commit retained locally. C01 splits application/backup code from proposed CI workflow update; no scopes changed.
+
+C02: workflow update accepted by existing GitHub connector, exact blob comparison against local intended workflow PASS; no permissions expanded. PR #6 opened.
+
+| C02 | CI pinned signing validation | Exact workflow blob match |
+| C03 | Link PR and status | docs-only |
