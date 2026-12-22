@@ -176,7 +176,7 @@ public class MainActivity extends Activity {
         addSpaced(body,modeCard("Аа","Мой словарь","Слова и собственные объяснения",()->glossaryDialog("",false)),8);
         addSpaced(body,modeCard("▥","Статистика","Скорость, время и история чтения",this::stats),8);
         addSpaced(body,modeCard("⚙","Сервис","Резервная копия и диагностика",this::maintenance),10);
-        label("Локальное чтение · Beta 01. Удерживай карточку книги для удаления.");
+        label("Локальное чтение · Beta 02. Удерживай карточку книги для удаления.");
     }
 
     private String libraryQuery="",collectionFilter="",librarySort="recent";
@@ -818,7 +818,7 @@ public class MainActivity extends Activity {
         screen="maintenance";base("FOCUS • Сервис",true);
         addSpaced(body,modeCard("⚙","Профили чтения","Ритм, цвета, шрифты и перерывы",this::profileMenu),6);
         title("Резервная копия");
-        label("Копия содержит книги, заметки, позицию, настройки и историю. JSON не зашифрован. Храни файл в безопасном месте.");
+        label("Копия содержит книги, заметки, позицию, настройки, историю и личный словарь. JSON не зашифрован. Храни файл в безопасном месте.");
         body.addView(button("Экспорт резервной копии",()->backupPicker(true)));
         body.addView(button("Восстановить из копии",()->backupPicker(false)));
         title("Диагностика");
@@ -881,6 +881,8 @@ public class MainActivity extends Activity {
                 JSONObject backup=new JSONObject().put("format",BackupCodec.FORMAT).put("version",1)
                     .put("books",outBooks).put("history",new JSONArray(hist)).put("wpm",savedWpm)
                     .put("font",savedFont).put("rest",savedRest).put("lastLab",state.get("lastLab") instanceof String?state.get("lastLab"):"");
+                Object glossary=state.get("reading-glossary");
+                backup.put("readingGlossary",ReadingGlossary.validateSaved(new JSONArray(glossary instanceof String?(String)glossary:"[]")));
                 JSONObject profiles=new JSONObject();
                 for(String id:ReaderProfile.IDS){Object v=state.get("profile:"+id);if(v instanceof String)profiles.put(id,new ReaderProfile(new JSONObject((String)v)).json());}
                 backup.put("readerProfiles",profiles).put("readerProfile",state.get("reader-profile") instanceof String?state.get("reader-profile"):"classic");
@@ -898,7 +900,7 @@ public class MainActivity extends Activity {
     private void confirmRestore(Uri uri){
         if(maintenanceBusy)return;
         new AlertDialog.Builder(this).setTitle("Восстановить библиотеку?")
-            .setMessage("Книги, заметки, настройки и статистика будут заменены содержимым копии. Сначала сохрани текущие данные, если они нужны.")
+            .setMessage("Книги, заметки, настройки, статистика и (если есть в копии) личный словарь будут заменены содержимым копии. Сначала сохрани текущие данные, если они нужны.")
             .setNegativeButton("Отмена",null).setPositiveButton("Восстановить",(d,w)->restoreBackup(uri)).show();
     }
     private void restoreBackup(Uri uri){
@@ -929,6 +931,7 @@ public class MainActivity extends Activity {
                         .putInt("wpm",input.optInt("wpm",350)).putInt("font",input.optInt("font",19))
                         .putBoolean("rest",input.optBoolean("rest",true)).putString("lastLab",input.optString("lastLab",""))
                         .remove("pendingSession");
+                    if(input.has("readingGlossary"))ed.putString("reading-glossary",input.optJSONArray("readingGlossary").toString());
                     JSONObject restoredProfiles=input.optJSONObject("readerProfiles");
                     if(restoredProfiles!=null){
                         for(String id:ReaderProfile.IDS){JSONObject v=restoredProfiles.optJSONObject(id);if(v!=null)ed.putString("profile:"+id,new ReaderProfile(v).json().toString());else ed.remove("profile:"+id);}

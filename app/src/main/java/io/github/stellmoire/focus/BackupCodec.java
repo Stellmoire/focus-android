@@ -49,6 +49,7 @@ final class BackupCodec {
              .put("rests",Math.max(0,row.optInt("rests")));
             clean.put(x);
         }
+        if(input.has("readingGlossary"))input.put("readingGlossary",ReadingGlossary.validateSaved(input.getJSONArray("readingGlossary")));
         input.put("books",result).put("history",clean);
         input.put("wpm",Math.max(200,Math.min(550,200+25*((input.optInt("wpm",350)-200)/25))));
         input.put("font",Math.max(15,Math.min(28,input.optInt("font",19))));
