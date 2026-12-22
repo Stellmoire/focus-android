@@ -9,7 +9,7 @@ final class LabPackage {
     final String id,title,text,mode,recallPolicy;
     final int wpm;
     final boolean breaks;
-    final JSONArray questions;
+    final JSONArray questions,glossary;
     LabPackage(JSONObject obj)throws JSONException {
         if(!"focus-lab".equals(obj.optString("format"))||obj.optInt("version")!=1)
             throw new JSONException("Нужен focus-lab версии 1.");
@@ -60,6 +60,7 @@ final class LabPackage {
             if(delayed.length()==0)throw new JSONException("Пустая отложенная проверка");
             new LabPackage(new JSONObject().put("format","focus-lab").put("version",1).put("id","validation").put("title","validation").put("questions",delayed));
         }
+        glossary=ReadingGlossary.parse(obj);
         data=obj;
     }
     boolean shouldScheduleRecall(){return "standard".equals(recallPolicy)&&!text.trim().isEmpty()&&!data.has("parentResultId");}
