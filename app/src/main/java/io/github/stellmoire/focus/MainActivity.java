@@ -45,6 +45,7 @@ public class MainActivity extends Activity {
     private long activeMs=0, clockStart=0, wallStart=0, breakAt=120000, restEnd=0;
     private int pauses=0, replays=0, rests=0;
     private boolean clockOn=false, sessionOpen=false, maintenanceBusy=false;
+    private boolean glossaryOpen=false, selectionOpen=false, foreground=false;
     private final ArrayDeque<Integer> pageStack=new ArrayDeque<>();
     private final Runnable tick=this::nextWord;
     private final Runnable restTick=this::restUpdate;
@@ -172,6 +173,7 @@ public class MainActivity extends Activity {
         addSpaced(body,modeCard("✎","Study","Заметки и свободный пересказ",()->chooseBook("Study")),10);
         addSpaced(body,modeCard("◉","Reading Lab","Проверка памяти и понимания",this::labMenu),10);
         title("Мой FOCUS");
+        addSpaced(body,modeCard("Аа","Мой словарь","Слова и собственные объяснения",()->glossaryDialog("",false)),8);
         addSpaced(body,modeCard("▥","Статистика","Скорость, время и история чтения",this::stats),8);
         addSpaced(body,modeCard("⚙","Сервис","Резервная копия и диагностика",this::maintenance),10);
         label("Локальное чтение · Beta 01. Удерживай карточку книги для удаления.");
@@ -520,6 +522,7 @@ public class MainActivity extends Activity {
         }));
         if(!lab)equal(nav,button("Книга ⋯",this::readerBookMenu));
         body.addView(nav);
+        addSpaced(body,button("Словарь · объяснить слово",()->glossaryDialog("",true)),6);
         status=text("",13,MUTED);body.addView(status);
         if(focus){
             pivot=new PivotView();addSpaced(body,pivot,6);pivot.setLayoutParams(new LinearLayout.LayoutParams(-1,dp(200)));
@@ -714,6 +717,7 @@ public class MainActivity extends Activity {
         root=column();root.setBackgroundColor(BG);root.setPadding(dp(12),dp(10),dp(12),dp(10));setContentView(root);body=root;
         systemReaderUi(true);
         LinearLayout nav=row();equal(nav,button("‹ Обычный экран",this::toggleFullReader));equal(nav,button("Закрыть",this::leave));body.addView(nav);
+        addSpaced(body,button("Словарь · объяснить слово",()->glossaryDialog("",true)),6);
         status=text("",13,MUTED);body.addView(status);
         if(focus){
             pivot=new PivotView();body.addView(pivot,new LinearLayout.LayoutParams(-1,0,1));
@@ -727,7 +731,87 @@ public class MainActivity extends Activity {
     }
     private TextView pageText(){
         ReaderProfile p=currentProfile();TextView t=text(engine.page(pos,pageEnd),font,lab?TEXT:p.foreground());t.setTypeface(Typeface.SERIF);t.setLineSpacing(dp(4),1.2f);
-        t.setBackground(surface(lab||p.theme==0?PANEL:p.background(),14,true));t.setPadding(dp(14),dp(14),dp(14),dp(14));return t;
+        t.setBackground(surface(lab||p.theme==0?PANEL:p.background(),14,true));t.setPadding(dp(14),dp(14),dp(14),dp(14));
+        t.setTextIsSelectable(true);
+        t.setCustomSelectionActionModeCallback(new android.view.ActionMode.Callback(){
+            public boolean onCreateActionMode(android.view.ActionMode m,android.view.Menu menu){
+                selectionOpen=true;stopClock();savePosition();menu.add(0,8001,0,"Объяснить");return true;
+            }
+            public boolean onPrepareActionMode(android.view.ActionMode m,android.view.Menu menu){return false;}
+            public boolean onActionItemClicked(android.view.ActionMode m,android.view.MenuItem item){
+                if(item.getItemId()!=8001)return false;
+                int a=t.getSelectionStart(),b=t.getSelectionEnd();
+                if(a<0||b<0||a==b)return true;
+                String selected=ReadingGlossary.bounded(t.getText().subSequence(Math.min(a,b),Math.max(a,b)).toString(),200);
+                glossaryOpen=true;m.finish();glossaryDialog(selected,true);return true;
+            }
+            public void onDestroyActionMode(android.view.ActionMode m){selectionOpen=false;resumePageClock();}
+        });return t;
+    }
+
+    private void resumePageClock(){
+        if(foreground&&screen.equals("reader")&&!focus&&!glossaryOpen&&!selectionOpen)startClock();
+    }
+    private void glossaryDialog(String initial,boolean fromReader){
+        if(fromReader){
+            glossaryOpen=true;
+            if(playing||resting){pauses++;stopPlayback();if(play!=null)play.setText("▶ Продолжить");update();}
+            stopClock();savePosition();
+        }
+        final String page=fromReader&&engine!=null?engine.page(Math.max(0,Math.min(pos,engine.words.size()-1)),focus?Math.min(engine.words.size(),pos+1):Math.min(engine.words.size(),pageEnd)):"";
+        final JSONArray supplied=fromReader&&lab&&activePack!=null?activePack.glossary:new JSONArray();
+        LinearLayout l=column();l.setPadding(dp(16),dp(4),dp(16),dp(12));
+        EditText query=new EditText(this);query.setSingleLine(true);query.setHint("Слово или выражение");query.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(200)});query.setText(initial);l.addView(query);
+        TextView result=text("",15,MUTED);l.addView(result);
+        EditText meaning=new EditText(this);meaning.setHint("Значение / моя заметка");meaning.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(1000)});meaning.setMinLines(2);l.addView(meaning);
+        LinearLayout list=column();l.addView(list);
+        Runnable refresh=()->{
+            String q=query.getText().toString().trim();
+            JSONArray saved=array(prefs.getString("reading-glossary","[]"));
+            java.util.ArrayList<JSONObject> matches=ReadingGlossary.search(supplied,q);
+            matches.addAll(ReadingGlossary.search(saved,q));
+            list.removeAllViews();
+            if(q.isEmpty()){
+                result.setText(fromReader?"Введи слово с текущей страницы или выдели его в тексте.":"Сохранено слов: "+saved.length());
+                if(!fromReader)for(int i=0;i<Math.min(500,saved.length());i++){
+                    JSONObject word=saved.optJSONObject(i);if(word!=null)list.addView(button(word.optString("term"),()->{query.setText(word.optString("term"));meaning.setText(word.optString("definition"));}));
+                }
+            }else{
+                result.setText(matches.isEmpty()?"Нет готового объяснения. Можно сохранить слово или спросить помощника.":"Найдено: "+matches.size()+" · нажми на статью, чтобы сохранить значение.");
+                for(JSONObject word:matches)list.addView(button(word.optString("label")+" — "+word.optString("definition"),()->meaning.setText(word.optString("definition"))));
+            }
+        };
+        query.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence t,int a,int c,int f){}
+            public void onTextChanged(CharSequence t,int a,int b,int c){meaning.setText("");refresh.run();}
+            public void afterTextChanged(android.text.Editable e){}
+        });
+        l.addView(button("Сохранить в мой словарь",()->{
+            try{JSONArray saved=ReadingGlossary.save(array(prefs.getString("reading-glossary","[]")),query.getText().toString(),meaning.getText().toString());
+                prefs.edit().putString("reading-glossary",saved.toString()).apply();notice("Слово сохранено");refresh.run();
+            }catch(JSONException e){notice(e.getMessage());}
+        }));
+        l.addView(button("Удалить сохранённое слово",()->{
+            String key=ReadingGlossary.normalize(query.getText().toString());
+            if(key.isEmpty())return;
+            JSONArray saved=array(prefs.getString("reading-glossary","[]")),next=new JSONArray();
+            for(int i=0;i<saved.length();i++){JSONObject word=saved.optJSONObject(i);if(word!=null&&!ReadingGlossary.normalize(word.optString("term")).equals(key))next.put(word);}
+            prefs.edit().putString("reading-glossary",next.toString()).apply();refresh.run();
+        }));
+        l.addView(button("Спросить помощника",()->{
+            String q=query.getText().toString().trim();if(q.isEmpty()){notice("Введи слово");return;}
+            String prompt=ReadingGlossary.prompt(q,ReadingGlossary.context(page,q));
+            new AlertDialog.Builder(this).setTitle("Передать запрос внешнему приложению?").setMessage(prompt)
+                .setNegativeButton("Отмена",null).setNeutralButton("Копировать",(d,w)->{
+                    android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+                    if(cm!=null){cm.setPrimaryClip(android.content.ClipData.newPlainText("FOCUS",prompt));notice("Запрос скопирован");}
+                }).setPositiveButton("Выбрать приложение",(d,w)->{
+                    try{share(prompt);}catch(Exception e){notice("Нет приложения для передачи текста. Используй копирование.");}
+                }).show();
+        }));
+        ScrollView scroll=new ScrollView(this);scroll.addView(l);refresh.run();
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(fromReader?"Словарь · чтение на паузе":"Мой словарь").setView(scroll).setPositiveButton("Закрыть",null).create();
+        dialog.setOnDismissListener(d->{glossaryOpen=false;resumePageClock();});dialog.show();
     }
 
     private void maintenance(){
@@ -1540,11 +1624,11 @@ public class MainActivity extends Activity {
         prefs.edit().putString("lastLab",report).apply();title(score+"/4");body.addView(text(report,15,TEXT));body.addView(button("Экспорт отчёта",()->share(report)));body.addView(button("‹ Библиотека",()->{lab=false;home();}));
     }
     @Override protected void onPause(){
-        super.onPause();if(screen.equals("reader")){stopPlayback();stopClock();savePosition();if(focus&&play!=null){play.setText("▶ Продолжить");update();}
+        super.onPause();foreground=false;if(screen.equals("reader")){stopPlayback();stopClock();savePosition();if(focus&&play!=null){play.setText("▶ Продолжить");update();}
             // Flush preceding asynchronous checkpoints before leaving foreground.
             prefs.edit().putLong("lastCheckpoint",System.currentTimeMillis()).commit();}else if(screen.equals("packquiz"))prefs.edit().putLong("lastCheckpoint",System.currentTimeMillis()).commit();
     }
-    @Override protected void onResume(){super.onResume();if(screen.equals("reader")&&!focus)startClock();if(screen.equals("delayed"))RecallReminderReceiver.refresh(this);}
+    @Override protected void onResume(){super.onResume();foreground=true;resumePageClock();if(screen.equals("delayed"))RecallReminderReceiver.refresh(this);}
     @Override protected void onDestroy(){h.removeCallbacksAndMessages(null);stopClock();if(screen.equals("reader")&&engine!=null){record();}super.onDestroy();}
     @Override public void onBackPressed(){if(maintenanceBusy)return;if(screen.equals("coach")||screen.equals("delayed")){labMenu();return;}if(screen.equals("profileedit")){profileMenu();return;}if(screen.equals("profiles")){maintenance();return;}if(screen.equals("packquiz")||screen.equals("packcover")||screen.equals("packresult")){labMenu();return;}if(screen.equals("reader")&&fullReader){toggleFullReader();return;}if(screen.equals("reader"))leave();else if(!screen.equals("home")){lab=false;home();}else super.onBackPressed();}
 }
