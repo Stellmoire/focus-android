@@ -909,13 +909,30 @@ public class MainActivity extends Activity {
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);startActivityForResult(i,LAB_IN);
         }catch(Exception e){importError("Не удалось открыть выбор задания",e);}
     }
+    private interface LabSource { byte[] read() throws Exception; }
     private void importLabPackage(Uri uri){
+        importLabSource(()->{try(InputStream in=getContentResolver().openInputStream(uri)){return BackupCodec.read(in,LabPackage.MAX_BYTES);}});
+    }
+    private void pasteLabPackage(){
+        if(maintenanceBusy){notice("Заверши текущую операцию");return;}
+        EditText input=new EditText(this);
+        input.setHint("Вставь JSON задания из ATLAS");
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE|android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        input.setMinLines(4);input.setMaxLines(8);
+        new AlertDialog.Builder(this).setTitle("Вставить задание JSON").setView(input)
+            .setNegativeButton("Отмена",null).setPositiveButton("Импортировать",(d,w)->{
+                String value=input.getText().toString();
+                if(value.trim().isEmpty()){notice("Нет текста задания");return;}
+                importLabSource(()->value.getBytes(StandardCharsets.UTF_8));
+            }).show();
+    }
+    private void importLabSource(LabSource source){
         if(maintenanceBusy)return;maintenanceBusy=true;
         new Thread(()->{
             File target=null;
             try{
-                byte[] bytes;
-                try(InputStream in=getContentResolver().openInputStream(uri)){bytes=BackupCodec.read(in,LabPackage.MAX_BYTES);}
+                byte[] bytes=source.read();
+                if(bytes.length>LabPackage.MAX_BYTES)throw new IOException("Слишком большой JSON");
                 LabPackage pack=new LabPackage(new JSONObject(decode(bytes)));
                 String key=UUID.randomUUID().toString();
                 target=new File(packageDir(),key+".json");
@@ -1122,7 +1139,8 @@ public class MainActivity extends Activity {
             label("Свободные ответы не оцениваются автоматически.");
             JSONArray a=result.getJSONArray("answers");
             if(a.length()==0)label("Импортирована сводка; подробные ответы отсутствуют.");
-            boolean pendingDelay=!result.has("parentResultId")&&!result.optString("packageKey").isEmpty()&&completedDelayed(result.optString("resultId"))==null;
+            boolean pendingDelay=!result.has("parentResultId")&&!result.optString("packageKey").isEmpty()&&completedDelayed(result.optString("resultId"))==null
+                &&new File(packageDir(),ReadingCoach.delayedKey(result.getString("resultId"))+".json").isFile();
             if(a.length()>0&&pendingDelay&&!reveal){
                 label("Подробные ответы скрыты до повторной проверки памяти. Экспорт JSON также содержит ключи; не просматривай его до теста.");
                 addSpaced(body,button("Показать ответы сейчас",()->new AlertDialog.Builder(this).setTitle("Открыть ответы?")
@@ -1384,7 +1402,7 @@ public class MainActivity extends Activity {
         }return null;
     }
     private void scheduleDelayed(LabPackage original,JSONObject r)throws Exception{
-        if(original.text.trim().isEmpty()||original.data.has("parentResultId"))return;
+        if(!original.shouldScheduleRecall())return;
         String key=ReadingCoach.delayedKey(r.getString("resultId"));File target=new File(packageDir(),key+".json");
         if(target.exists()||completedDelayed(r.getString("resultId"))!=null)return;
         JSONObject data=ReadingCoach.delayedPackage(original,r);
@@ -1433,6 +1451,7 @@ public class MainActivity extends Activity {
     private void labMenu(){
         activePack=null;lab=false;fullReader=false;loadProfile();screen="labmenu";base("Reading Lab",true);
         addSpaced(body,primary("+ Импорт задания JSON",this::pickLabPackage),4);
+        addSpaced(body,button("+ Вставить задание JSON",this::pasteLabPackage),8);
         JSONArray rows=labHistory();JSONObject latest=null;
         for(int i=0;i<rows.length();i++){JSONObject r=rows.optJSONObject(i);if(r!=null&&(latest==null||r.optLong("completedAt")>=latest.optLong("completedAt")))latest=r;}
         if(latest!=null){String report=latest.toString();addSpaced(body,button("Последний отчёт",()->showPackResult(report)),8);}

@@ -27,4 +27,16 @@ public class LabPackageTest {
         JSONObject p=pack();p.put("text","").put("questions",new JSONArray().put(p.getJSONArray("questions").getJSONObject(3)));
         assertEquals(0,new LabPackage(p).summarize(new JSONArray().put(new JSONObject().put("selected",1))).getJSONObject("score").getInt("total"));
     }
+    @Test public void recallPolicyIsOptInForHobbyAndBackwardCompatible()throws Exception{
+        assertTrue(new LabPackage(pack()).shouldScheduleRecall());
+        assertFalse(new LabPackage(pack().put("text","")).shouldScheduleRecall());
+        assertFalse(new LabPackage(pack().put("recallPolicy","none")).shouldScheduleRecall());
+        assertTrue(new LabPackage(pack().put("recallPolicy","standard")).shouldScheduleRecall());
+    }
+    @Test(expected=JSONException.class)public void rejectsUnknownRecallPolicy()throws Exception{
+        new LabPackage(pack().put("recallPolicy","unexpected"));
+    }
+    @Test(expected=JSONException.class)public void rejectsDisabledPolicyWithDelayedQuestions()throws Exception{
+        JSONObject p=pack();p.put("recallPolicy","none").put("delayedQuestions",p.getJSONArray("questions"));new LabPackage(p);
+    }
 }

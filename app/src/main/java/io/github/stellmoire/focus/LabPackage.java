@@ -6,7 +6,7 @@ import java.util.HashSet;
 final class LabPackage {
     static final int MAX_BYTES=2*1024*1024;
     final JSONObject data;
-    final String id,title,text,mode;
+    final String id,title,text,mode,recallPolicy;
     final int wpm;
     final boolean breaks;
     final JSONArray questions;
@@ -52,6 +52,9 @@ final class LabPackage {
             java.util.UUID.fromString(obj.getString("parentResultId"));
             if(!text.trim().isEmpty()||obj.optLong("dueAt",0)<=0||obj.has("delayedQuestions"))throw new JSONException("Некорректная отложенная проверка");
         }
+        recallPolicy=obj.optString("recallPolicy","standard");
+        if(!"standard".equals(recallPolicy)&&!"none".equals(recallPolicy))throw new JSONException("Неизвестный режим повторения");
+        if("none".equals(recallPolicy)&&obj.has("delayedQuestions"))throw new JSONException("Повторение отключено");
         if(obj.has("delayedQuestions")){
             JSONArray delayed=obj.getJSONArray("delayedQuestions");
             if(delayed.length()==0)throw new JSONException("Пустая отложенная проверка");
@@ -59,6 +62,7 @@ final class LabPackage {
         }
         data=obj;
     }
+    boolean shouldScheduleRecall(){return "standard".equals(recallPolicy)&&!text.trim().isEmpty()&&!data.has("parentResultId");}
     private static String required(JSONObject o,String key,int max)throws JSONException{
         String v=o.getString(key);if(v.trim().isEmpty()||v.length()>max)throw new JSONException("Некорректное поле: "+key);return v;
     }
